@@ -50,11 +50,8 @@ if [ -z "$TOOL_NAME" ]; then echo '{}'; exit 0; fi
 # Allow read-only and search tools unconditionally
 if ! co_is_gated_tool "$TOOL_NAME"; then echo '{}'; exit 0; fi
 
-# Intercept terminal tool calls -- block pytest, validate git commit message quality
-# `case` is case-sensitive: the real tool name is `runInTerminal`, so a
-# lowercase-only pattern matched nothing and this whole branch was dead.
-case "$TOOL_NAME" in
-    *terminal*|*Terminal*)
+# Intercept shell tool calls -- block pytest, validate git commit message quality.
+if af_is_shell_tool "$TOOL_NAME"; then
         COMMAND=$(echo "$RAW" | "$AF_PYTHON" -c "
 import sys, json
 try:
@@ -242,8 +239,8 @@ PYEOF
                 printf '%s\n' "$BASELINE" > "${SNAP_DIR}/af-delegation.snapshot"
             fi
         fi
-        echo '{}'; exit 0 ;;
-esac
+        echo '{}'; exit 0
+fi
 
 # Only inspect file-modifying tools
 if ! af_is_write_tool "$TOOL_NAME"; then

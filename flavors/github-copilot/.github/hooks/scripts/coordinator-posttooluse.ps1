@@ -1,9 +1,9 @@
 # Agent-scoped PostToolUse hook for the coordinator agent.
 #
-# TERMINAL FILE-WRITE DETECTOR (detective -- warns when terminal modifies source files)
+# SHELL FILE-WRITE DETECTOR (detective -- warns when a shell modifies source files)
 #
 # The coordinator has runInTerminal access (needed for git status, branch checks).
-# This hook fires AFTER terminal commands and checks whether source files
+# This hook fires AFTER shell commands and checks whether source files
 # (SRC_DIR/, tests/) were modified -- catching indirect file writes via
 # echo >, Set-Content, sed -i, python -c, etc.
 #
@@ -41,9 +41,9 @@ try {
     exit 0
 }
 
-# Only inspect terminal tool calls
+# Only inspect shell tool calls
 $toolName = $inputData.tool_name
-if ($toolName -notmatch 'terminal|Terminal|runInTerminal') {
+if (-not (Test-AfShellTool -ToolName $toolName)) {
     Write-Output '{}'
     exit 0
 }

@@ -88,6 +88,11 @@ function Get-AfConfig {
     return $Default
 }
 
+function Test-AfShellTool {
+    param([string]$ToolName)
+    return ($ToolName -match '(?i)terminal|^(bash|powershell)$')
+}
+
 # The retro destination is configurable (issue #117), so every gate has to
 # derive it the same way. A hook that kept the old path hardcoded would report
 # a missing artifact the documenter had correctly written somewhere else --

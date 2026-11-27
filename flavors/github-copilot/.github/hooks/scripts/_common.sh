@@ -74,6 +74,14 @@ af_conf_get() {
     return 0
 }
 
+af_is_shell_tool() {
+    case "${1:-}" in
+        *[Tt][Ee][Rr][Mm][Ii][Nn][Aa][Ll]*|[Bb][Aa][Ss][Hh]|[Pp][Oo][Ww][Ee][Rr][Ss][Hh][Ee][Ll][Ll])
+            return 0 ;;
+    esac
+    return 1
+}
+
 # af_retro_dir
 #
 # The retro destination is configurable (issue #117), so every gate has to

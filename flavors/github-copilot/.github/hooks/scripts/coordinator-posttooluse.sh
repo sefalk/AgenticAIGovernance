@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Agent-scoped PostToolUse hook for the coordinator agent.
 #
-# TERMINAL FILE-WRITE DETECTOR (detective -- warns when terminal modifies source files)
+# SHELL FILE-WRITE DETECTOR (detective -- warns when a shell modifies source files)
 #
-# Fires AFTER terminal commands. Checks git status for modified source files.
+# Fires AFTER shell commands. Checks git status for modified source files.
 # Detective control complementing the preventative PreToolUse hook.
 #
 # Fires only when the coordinator agent is active.
@@ -38,11 +38,8 @@ except Exception:
 
 if [ -z "$TOOL_NAME" ]; then echo '{}'; exit 0; fi
 
-# Only inspect terminal tool calls
-case "$TOOL_NAME" in
-    *terminal*|*Terminal*|*runInTerminal*) ;;
-    *) echo '{}'; exit 0 ;;
-esac
+# Only inspect shell tool calls
+if ! af_is_shell_tool "$TOOL_NAME"; then echo '{}'; exit 0; fi
 
 # Attribution, not presence. PreToolUse leaves a baseline of what was already
 # dirty, so only what appeared since is attributable to this call (#172).

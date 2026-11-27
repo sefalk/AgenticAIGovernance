@@ -1687,6 +1687,35 @@ Write-Output ""
 
 Write-Output "## coordinator-pretooluse.ps1"
 
+$shellToolFiles = @(
+    'block-dangerous.ps1',
+    'coordinator-pretooluse.ps1',
+    'coordinator-posttooluse.ps1'
+)
+$shellHelperCommon = Get-Content (Join-Path $scriptDir '_common.ps1') -Raw
+$shellHelperDefinitionCount = [regex]::Matches($shellHelperCommon, '(?m)^function Test-AfShellTool\b').Count
+$shellHelperCallCount = @(
+    $shellToolFiles | Where-Object {
+        (Get-Content (Join-Path $scriptDir $_) -Raw) -match '\bTest-AfShellTool\b'
+    }
+).Count
+$bashToolFiles = @(
+    'block-dangerous.sh',
+    'coordinator-pretooluse.sh',
+    'coordinator-posttooluse.sh'
+)
+$bashHelperCommon = Get-Content (Join-Path $scriptDir '_common.sh') -Raw
+$bashHelperDefinitionCount = [regex]::Matches($bashHelperCommon, '(?m)^af_is_shell_tool\(\)').Count
+$bashHelperCallCount = @(
+    $bashToolFiles | Where-Object {
+        (Get-Content (Join-Path $scriptDir $_) -Raw) -match '\baf_is_shell_tool\b'
+    }
+).Count
+Assert-True "shell-tool matching has one common helper per dialect used by all three gates" `
+    ($shellHelperDefinitionCount -eq 1 -and $shellHelperCallCount -eq 3 -and
+     $bashHelperDefinitionCount -eq 1 -and $bashHelperCallCount -eq 3) `
+    "PowerShell definitions=$shellHelperDefinitionCount callers=$shellHelperCallCount; Bash definitions=$bashHelperDefinitionCount callers=$bashHelperCallCount"
+
 # Should DENY file modification. Every payload below is a tool name and field
 # set taken from a captured PreToolUse record, not an invented one -- see
 # issue #69: the gate spent its life matching names VS Code never sends.
@@ -1731,6 +1760,14 @@ Assert-Silent "coordinator can getProblems" `
 Assert-Deny "coordinator cannot pytest via terminal" `
     "coordinator-pretooluse.ps1" `
     '{"tool_name":"run_in_terminal","tool_input":{"command":"pytest tests/ -q"}}'
+
+Assert-Deny "coordinator cannot pytest via Copilot powershell tool" `
+    "coordinator-pretooluse.ps1" `
+    '{"tool_name":"powershell","tool_input":{"command":"pytest tests/ -q"}}'
+
+Assert-Deny "coordinator cannot pytest via Copilot Bash tool" `
+    "coordinator-pretooluse.ps1" `
+    '{"tool_name":"Bash","tool_input":{"command":"pytest tests/ -q"}}'
 
 Assert-Deny "coordinator cannot python -m pytest via terminal" `
     "coordinator-pretooluse.ps1" `
@@ -1859,6 +1896,15 @@ $postDelta = Invoke-PostToolUse -Files @{
 Assert-Contains "posttooluse reports what appeared during the call" `
     $postDelta.Output "$postSrcDir/" `
     "the entry absent from the baseline is the attributable one"
+
+$postCopilotDelta = Invoke-PostToolUse -Tool 'bash' -Files @{
+    'tests/alpha.py'              = 'x = 1'
+    "$postSrcDir/beta.py"         = 'y = 2'
+    '.git/af-delegation.snapshot' = '?? tests/'
+}
+Assert-Contains "posttooluse reports source edits from Copilot bash" `
+    $postCopilotDelta.Output "$postSrcDir/" `
+    "the bash tool uses the same source-change warning as run_in_terminal"
 
 Assert-NotContains "posttooluse does not report what the baseline already held" `
     $postDelta.Output 'tests/' `

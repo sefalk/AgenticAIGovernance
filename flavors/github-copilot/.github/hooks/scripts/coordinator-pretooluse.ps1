@@ -37,9 +37,9 @@ if ($toolName -match 'read|search|find|list|get|problems') {
     exit 0
 }
 
-# Intercept terminal commands: bootstrap env (configurable), block terminal pytest,
+# Intercept shell commands: bootstrap env (configurable), block terminal pytest,
 # and enforce git command quality gates.
-if ($toolName -match 'terminal') {
+if (Test-AfShellTool -ToolName $toolName) {
     $command = $inputData.tool_input.command
     # Fallback: tool_input may arrive as a JSON string
     if (-not $command -and $inputData.tool_input -is [string]) {
@@ -207,7 +207,7 @@ if ($toolName -match 'terminal') {
         }
     }
 
-    # Terminal commands allowed (git, investigation, etc.)
+    # Shell commands allowed (git, investigation, etc.)
     Write-Output '{}'
     exit 0
 }
