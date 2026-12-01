@@ -1716,6 +1716,18 @@ Assert-True "shell-tool matching has one common helper per dialect used by all t
      $bashHelperDefinitionCount -eq 1 -and $bashHelperCallCount -eq 3) `
     "PowerShell definitions=$shellHelperDefinitionCount callers=$shellHelperCallCount; Bash definitions=$bashHelperDefinitionCount callers=$bashHelperCallCount"
 
+# copilot:modified | coordinator | 2026-11-30 | require PowerShell shell-tool callers to load their shared helper
+$shellHelperLoaderMissing = @(
+    $shellToolFiles | Where-Object {
+        $callerText = Get-Content (Join-Path $scriptDir $_) -Raw
+        ($callerText -match '\bTest-AfShellTool\b') -and
+        ($callerText -notmatch '(?m)^\s*\.\s+.+_common\.ps1')
+    }
+)
+Assert-True "every Test-AfShellTool caller declares an _common.ps1 dot-source" `
+    ($shellHelperLoaderMissing.Count -eq 0) `
+    "missing _common.ps1 dot-source: $($shellHelperLoaderMissing -join ', '); add the shared loader to each caller"
+
 # Should DENY file modification. Every payload below is a tool name and field
 # set taken from a captured PreToolUse record, not an invented one -- see
 # issue #69: the gate spent its life matching names VS Code never sends.
@@ -1857,8 +1869,8 @@ Write-Output "## coordinator-posttooluse.ps1"
 # leaves behind is the only evidence available, so what is tested here is what
 # the hook does with it, without it, and when it already accounts for the change.
 #
-# git collapses a wholly untracked directory into one porcelain entry, so these
-# cases separate baseline from delta by directory, not by file name.
+# Both hooks list untracked files individually: a collapsed `?? src/` entry
+# stays byte-identical when a file is added to that directory, hiding the delta.
 $postSrcDir = 'src'
 $postConf = Join-Path $githubDir 'af-env.conf'
 if (Test-Path $postConf) {
@@ -1881,7 +1893,7 @@ Assert-True "posttooluse stays silent when no baseline was recorded" `
 
 $postCovered = Invoke-PostToolUse -Files @{
     'tests/alpha.py'              = 'x = 1'
-    '.git/af-delegation.snapshot' = '?? tests/'
+    '.git/af-delegation.snapshot' = '?? tests/alpha.py'
 }
 Assert-True "posttooluse stays silent when the baseline already holds the change" `
     ($postCovered.Output -eq '{}') `
@@ -1891,7 +1903,7 @@ Assert-True "posttooluse stays silent when the baseline already holds the change
 $postDelta = Invoke-PostToolUse -Files @{
     'tests/alpha.py'              = 'x = 1'
     "$postSrcDir/beta.py"         = 'y = 2'
-    '.git/af-delegation.snapshot' = '?? tests/'
+    '.git/af-delegation.snapshot' = '?? tests/alpha.py'
 }
 Assert-Contains "posttooluse reports what appeared during the call" `
     $postDelta.Output "$postSrcDir/" `
@@ -1900,11 +1912,37 @@ Assert-Contains "posttooluse reports what appeared during the call" `
 $postCopilotDelta = Invoke-PostToolUse -Tool 'bash' -Files @{
     'tests/alpha.py'              = 'x = 1'
     "$postSrcDir/beta.py"         = 'y = 2'
-    '.git/af-delegation.snapshot' = '?? tests/'
+    '.git/af-delegation.snapshot' = '?? tests/alpha.py'
 }
 Assert-Contains "posttooluse reports source edits from Copilot bash" `
     $postCopilotDelta.Output "$postSrcDir/" `
     "the bash tool uses the same source-change warning as run_in_terminal"
+
+$postPowerShellDelta = Invoke-PostToolUse -Tool 'powershell' -Files @{
+    'tests/alpha.py'              = 'x = 1'
+    "$postSrcDir/beta.py"         = 'y = 2'
+    '.git/af-delegation.snapshot' = '?? tests/alpha.py'
+}
+$postPowerShellVerdict = $postPowerShellDelta.Output | ConvertFrom-Json
+Assert-True "posttooluse exposes the same warning to Copilot and Local" `
+    ($postPowerShellDelta.ExitCode -eq 0 -and
+     $postPowerShellVerdict.additionalContext -match 'DELEGATION VIOLATION DETECTED' -and
+     $postPowerShellVerdict.additionalContext -match [regex]::Escape("$postSrcDir/") -and
+     $postPowerShellVerdict.hookSpecificOutput.hookEventName -eq 'PostToolUse' -and
+     $postPowerShellVerdict.additionalContext -eq $postPowerShellVerdict.hookSpecificOutput.additionalContext) `
+    "both runtimes need the same source-change warning; got: $($postPowerShellDelta.Output)" `
+    $postPowerShellDelta.Output
+
+$postUntrackedDir = Invoke-PostToolUse -Files @{
+    "$postSrcDir/alpha.py"        = 'x = 1'
+    "$postSrcDir/beta.py"         = 'y = 2'
+    '.git/af-delegation.snapshot' = "?? $postSrcDir/alpha.py"
+}
+Assert-True "posttooluse reports a new file inside an already untracked directory" `
+    ($postUntrackedDir.Output -match [regex]::Escape("$postSrcDir/beta.py") -and
+     $postUntrackedDir.Output -notmatch [regex]::Escape("$postSrcDir/alpha.py")) `
+    "a collapsed directory entry hides the new file; got: $($postUntrackedDir.Output)" `
+    $postUntrackedDir.Output
 
 Assert-NotContains "posttooluse does not report what the baseline already held" `
     $postDelta.Output 'tests/' `
@@ -1916,7 +1954,8 @@ Assert-NotContains "posttooluse does not advise discarding uncommitted work" `
 
 $postNonTerminal = Invoke-PostToolUse -Tool 'create_file' -Files @{
     'tests/alpha.py'              = 'x = 1'
-    '.git/af-delegation.snapshot' = '?? tests/'
+    "$postSrcDir/beta.py"         = 'y = 2'
+    '.git/af-delegation.snapshot' = '?? tests/alpha.py'
 }
 Assert-True "posttooluse ignores non-terminal tools" `
     ($postNonTerminal.Output -eq '{}') `
@@ -1928,8 +1967,8 @@ $postBaselineWrite = Invoke-Hook -Script 'coordinator-pretooluse.ps1' `
     -JsonInput '{"tool_name":"run_in_terminal","tool_input":{"command":"git diff --stat"}}' `
     -Branch 'agent/172-x' -Files @{ 'tests/alpha.py' = 'x = 1' } `
     -ReadBack '.git/af-delegation.snapshot'
-Assert-Contains "pretooluse records a baseline before an allowed terminal call" `
-    $postBaselineWrite.ReadBack 'tests/' `
+Assert-Contains "pretooluse records a per-file baseline before an allowed terminal call" `
+    $postBaselineWrite.ReadBack 'tests/alpha.py' `
     "without it the PostToolUse check has nothing to attribute against (#172)"
 
 Write-Output ""

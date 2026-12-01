@@ -15,6 +15,10 @@
 
 $ErrorActionPreference = 'SilentlyContinue'
 
+# Resolve shared helpers lazily; this hook only needs the shell-tool predicate.
+$AfLazyPython = $true
+. "$PSScriptRoot/_common.ps1"
+
 # Worktree-aware path resolution (see ideas/feature-git-worktrees.md §12).
 $mainRoot = Split-Path (Split-Path (Split-Path $PSScriptRoot))
 $codeRoot = $mainRoot
@@ -68,8 +72,10 @@ foreach ($line in (Get-Content -LiteralPath $snapshot)) {
 }
 Remove-Item -LiteralPath $snapshot -Force
 
-# Check for modified/new files in source directories (fast -- scoped to two dirs)
-$status = git -C $codeRoot status --porcelain -- "$SRC_DIR/" tests/ 2>&1
+# Check for modified/new files in source directories (fast -- scoped to two dirs).
+# Untracked files are listed individually, as in the PreToolUse baseline: a
+# collapsed `?? src/` entry would hide a file added to an untracked directory.
+$status = git -C $codeRoot status --porcelain --untracked-files=all -- "$SRC_DIR/" tests/ 2>&1
 if (-not $status -or $status.Length -eq 0) {
     Write-Output '{}'
     exit 0
@@ -97,7 +103,9 @@ $warning = "DELEGATION VIOLATION DETECTED: $($changedFiles.Count) source file(s)
     "Do not discard uncommitted work to clear this warning."
 
 @{
+    additionalContext = $warning
     hookSpecificOutput = @{
+        hookEventName     = 'PostToolUse'
         additionalContext = $warning
     }
 } | ConvertTo-Json -Depth 3 -Compress

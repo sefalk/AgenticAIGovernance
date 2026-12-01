@@ -235,7 +235,7 @@ PYEOF
             SNAP_SRC=$(af_conf_get SRC_DIR src)
             # Only on success: a failed status would write an empty baseline, and
             # an empty baseline makes every existing change look new.
-            if BASELINE=$(git -C "$AF_CODE_ROOT" status --porcelain -- "${SNAP_SRC}/" tests/ 2>/dev/null); then
+            if BASELINE=$(git -C "$AF_CODE_ROOT" status --porcelain --untracked-files=all -- "${SNAP_SRC}/" tests/ 2>/dev/null); then
                 printf '%s\n' "$BASELINE" > "${SNAP_DIR}/af-delegation.snapshot"
             fi
         fi

@@ -199,7 +199,7 @@ if (Test-AfShellTool -ToolName $toolName) {
     $snapDir = git -C $AfCodeRoot rev-parse --absolute-git-dir 2>$null | Select-Object -First 1
     if ($snapDir -and (Test-Path -LiteralPath $snapDir)) {
         $srcDir = Get-AfConfig -Key 'SRC_DIR' -Default 'src'
-        $baseline = git -C $AfCodeRoot status --porcelain -- "$srcDir/" tests/ 2>$null
+        $baseline = git -C $AfCodeRoot status --porcelain --untracked-files=all -- "$srcDir/" tests/ 2>$null
         # Only on success: a failed status would write an empty baseline, and an
         # empty baseline makes every existing change look new.
         if ($LASTEXITCODE -eq 0) {

@@ -962,9 +962,9 @@ assert_contains "postmerge reports nothing to clean up off an agent branch" \
 # The claim it makes is causal: did *this* terminal call change the file?
 # Presence cannot answer that. The baseline PreToolUse leaves behind is the
 # only evidence available, so what is tested is what the hook does with it,
-# without it, and when it already accounts for the change. git collapses a
-# wholly untracked directory into one porcelain entry, so the cases separate
-# baseline from delta by directory rather than by file name.
+# without it, and when it already accounts for the change. Both hooks list
+# untracked files individually: a collapsed `?? src/` entry stays byte-identical
+# when a file is added to that directory, hiding the delta.
 
 echo "## coordinator-posttooluse.sh"
 
@@ -973,7 +973,7 @@ post_src="${post_src:-src}"
 PT_TERMINAL='{"tool_name":"run_in_terminal","tool_input":{"command":"git status --porcelain"}}'
 PT_BASH='{"tool_name":"bash","tool_input":{"command":"git status --porcelain"}}'
 PT_OTHER='{"tool_name":"create_file","tool_input":{"filePath":"alpha.py"}}'
-PT_BASELINE='.git/af-delegation.snapshot=?? tests/\n'
+PT_BASELINE='.git/af-delegation.snapshot=?? tests/alpha.py\n'
 
 pt_nobase=$(hook_output coordinator-posttooluse.sh agent/172-x "$PT_TERMINAL" \
     'tests/alpha.py=x = 1')
@@ -995,6 +995,49 @@ pt_bash_delta=$(hook_output coordinator-posttooluse.sh agent/172-x "$PT_BASH" \
     'tests/alpha.py=x = 1' "$post_src/beta.py=y = 2" "$PT_BASELINE")
 assert_contains "posttooluse reports source edits from Copilot bash" \
     "$pt_bash_delta" "$post_src/" "the bash tool uses the same source-change warning as run_in_terminal"
+pt_context_contract=$(printf '%s' "$pt_bash_delta" | "$af_py" -c '
+import json, sys
+verdict = json.load(sys.stdin)
+nested = verdict.get("hookSpecificOutput", {})
+context = verdict.get("additionalContext", "")
+print(int("DELEGATION VIOLATION DETECTED" in context and sys.argv[1] + "/" in context
+          and nested.get("hookEventName") == "PostToolUse"
+          and nested.get("additionalContext") == context))
+' "$post_src")
+assert_true "posttooluse exposes the same warning to Copilot and Local" \
+    "$pt_context_contract" "both runtimes need the same source-change warning; got: $pt_bash_delta"
+
+pt_quoted_name=$(printf '\303\251')
+pt_quoted_delta=$(
+    export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=status.showUntrackedFiles GIT_CONFIG_VALUE_0=all
+    export GIT_CONFIG_KEY_1=core.quotepath GIT_CONFIG_VALUE_1=true
+    hook_output coordinator-posttooluse.sh agent/172-x "$PT_BASH" \
+        'tests/alpha.py=x = 1' "$post_src/${pt_quoted_name}.py=y = 2" \
+        '.git/af-delegation.snapshot=?? tests/alpha.py\n'
+)
+pt_quoted_contract=$(printf '%s' "$pt_quoted_delta" | "$af_py" -c '
+import json, sys
+try:
+    verdict = json.load(sys.stdin)
+except json.JSONDecodeError:
+    print(0)
+    sys.exit()
+context = verdict.get("additionalContext", "")
+nested = verdict.get("hookSpecificOutput", {})
+print(int(sys.argv[1] + "/" in context and chr(34) in context and chr(92) in context
+          and nested.get("additionalContext") == context))
+' "$post_src")
+assert_true "posttooluse keeps Git-quoted paths JSON-readable" \
+    "$pt_quoted_contract" "the warning must preserve a quoted path; got: $pt_quoted_delta"
+
+pt_untracked_dir=$(hook_output coordinator-posttooluse.sh agent/172-x "$PT_TERMINAL" \
+    "$post_src/alpha.py=x = 1" "$post_src/beta.py=y = 2" \
+    ".git/af-delegation.snapshot=?? $post_src/alpha.py\n")
+assert_contains "posttooluse reports a new file inside an already untracked directory" \
+    "$pt_untracked_dir" "$post_src/beta.py" "a collapsed directory entry hides the new file"
+assert_not_contains "posttooluse does not re-report the untracked file the baseline held" \
+    "$pt_untracked_dir" "$post_src/alpha.py" "the baseline already accounts for it"
+
 assert_not_contains "posttooluse does not report what the baseline already held" \
     "$pt_delta" 'tests/' "reporting it is exactly the false positive #172 filed"
 assert_not_contains "posttooluse does not advise discarding uncommitted work" \
