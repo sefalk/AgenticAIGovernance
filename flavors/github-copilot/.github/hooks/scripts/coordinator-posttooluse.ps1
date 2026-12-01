@@ -1,9 +1,9 @@
 # Agent-scoped PostToolUse hook for the coordinator agent.
 #
-# TERMINAL FILE-WRITE DETECTOR (detective -- warns when terminal modifies source files)
+# SHELL FILE-WRITE DETECTOR (detective -- warns when a shell modifies source files)
 #
 # The coordinator has runInTerminal access (needed for git status, branch checks).
-# This hook fires AFTER terminal commands and checks whether source files
+# This hook fires AFTER shell commands and checks whether source files
 # (SRC_DIR/, tests/) were modified -- catching indirect file writes via
 # echo >, Set-Content, sed -i, python -c, etc.
 #
@@ -14,6 +14,10 @@
 # Requires chat.useCustomAgentHooks = true in .vscode/settings.json.
 
 $ErrorActionPreference = 'SilentlyContinue'
+
+# Resolve shared helpers lazily; this hook only needs the shell-tool predicate.
+$AfLazyPython = $true
+. "$PSScriptRoot/_common.ps1"
 
 # Worktree-aware path resolution (see ideas/feature-git-worktrees.md §12).
 $mainRoot = Split-Path (Split-Path (Split-Path $PSScriptRoot))
@@ -41,9 +45,9 @@ try {
     exit 0
 }
 
-# Only inspect terminal tool calls
+# Only inspect shell tool calls
 $toolName = $inputData.tool_name
-if ($toolName -notmatch 'terminal|Terminal|runInTerminal') {
+if (-not (Test-AfShellTool -ToolName $toolName)) {
     Write-Output '{}'
     exit 0
 }
@@ -68,8 +72,10 @@ foreach ($line in (Get-Content -LiteralPath $snapshot)) {
 }
 Remove-Item -LiteralPath $snapshot -Force
 
-# Check for modified/new files in source directories (fast -- scoped to two dirs)
-$status = git -C $codeRoot status --porcelain -- "$SRC_DIR/" tests/ 2>&1
+# Check for modified/new files in source directories (fast -- scoped to two dirs).
+# Untracked files are listed individually, as in the PreToolUse baseline: a
+# collapsed `?? src/` entry would hide a file added to an untracked directory.
+$status = git -C $codeRoot status --porcelain --untracked-files=all -- "$SRC_DIR/" tests/ 2>&1
 if (-not $status -or $status.Length -eq 0) {
     Write-Output '{}'
     exit 0
@@ -97,7 +103,9 @@ $warning = "DELEGATION VIOLATION DETECTED: $($changedFiles.Count) source file(s)
     "Do not discard uncommitted work to clear this warning."
 
 @{
+    additionalContext = $warning
     hookSpecificOutput = @{
+        hookEventName     = 'PostToolUse'
         additionalContext = $warning
     }
 } | ConvertTo-Json -Depth 3 -Compress

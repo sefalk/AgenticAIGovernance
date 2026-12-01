@@ -101,7 +101,7 @@ function Invoke-AfBlockDangerousPolicy {
     }
 
     # Copilot harness shell tools (#529, captured in #447): `Bash` from agent-hooks.json, `powershell` from a version-1 hook file.
-    $isShell = ($toolName -match 'terminal' -or $toolName -match '^(bash|powershell)$')
+    $isShell = Test-AfShellTool -ToolName $toolName
     if (-not $isShell -and -not $isTaskShaped -and -not $isTaskRun -and -not $isExecSurface) {
         return (New-BdVerdict '{}')
     }

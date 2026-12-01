@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Agent-scoped PostToolUse hook for the coordinator agent.
 #
-# TERMINAL FILE-WRITE DETECTOR (detective -- warns when terminal modifies source files)
+# SHELL FILE-WRITE DETECTOR (detective -- warns when a shell modifies source files)
 #
-# Fires AFTER terminal commands. Checks git status for modified source files.
+# Fires AFTER shell commands. Checks git status for modified source files.
 # Detective control complementing the preventative PreToolUse hook.
 #
 # Fires only when the coordinator agent is active.
@@ -38,11 +38,8 @@ except Exception:
 
 if [ -z "$TOOL_NAME" ]; then echo '{}'; exit 0; fi
 
-# Only inspect terminal tool calls
-case "$TOOL_NAME" in
-    *terminal*|*Terminal*|*runInTerminal*) ;;
-    *) echo '{}'; exit 0 ;;
-esac
+# Only inspect shell tool calls
+if ! af_is_shell_tool "$TOOL_NAME"; then echo '{}'; exit 0; fi
 
 # Attribution, not presence. PreToolUse leaves a baseline of what was already
 # dirty, so only what appeared since is attributable to this call (#172).
@@ -55,8 +52,10 @@ if [ -z "$GIT_DIR_ABS" ] || [ ! -d "$GIT_DIR_ABS" ]; then echo '{}'; exit 0; fi
 SNAPSHOT="${GIT_DIR_ABS}/af-delegation.snapshot"
 if [ ! -f "$SNAPSHOT" ]; then echo '{}'; exit 0; fi
 
-# Check for modified/new files in source directories
-STATUS=$(git -C "$AF_CODE_ROOT" status --porcelain -- "${SRC_DIR}/" tests/ 2>/dev/null || true)
+# Check for modified/new files in source directories. Untracked files are listed
+# individually, as in the PreToolUse baseline: a collapsed `?? src/` entry would
+# hide a file added to an untracked directory.
+STATUS=$(git -C "$AF_CODE_ROOT" status --porcelain --untracked-files=all -- "${SRC_DIR}/" tests/ 2>/dev/null || true)
 if [ -z "$STATUS" ]; then rm -f "$SNAPSHOT"; echo '{}'; exit 0; fi
 
 # Keep only entries the baseline did not already contain. Comparing the whole
@@ -69,7 +68,13 @@ if [ -z "$DELTA" ]; then echo '{}'; exit 0; fi
 FILES=$(printf '%s\n' "$DELTA" | sed 's/^.\{3\}//' | head -10 | tr '\n' ',' | sed 's/,$//')
 COUNT=$(printf '%s\n' "$DELTA" | wc -l | tr -d ' ')
 
-cat <<EOF
-{"hookSpecificOutput":{"additionalContext":"DELEGATION VIOLATION DETECTED: ${COUNT} source file(s) changed while this terminal call ran: ${FILES}. Cardinal Rule 1 requires the coordinator to delegate file modifications to subagents. Delegate the change and let the subagent redo it. Do not discard uncommitted work to clear this warning."}}
-EOF
+WARNING="DELEGATION VIOLATION DETECTED: ${COUNT} source file(s) changed while this terminal call ran: ${FILES}. Cardinal Rule 1 requires the coordinator to delegate file modifications to subagents. Delegate the change and let the subagent redo it. Do not discard uncommitted work to clear this warning."
+printf '%s' "$WARNING" | "$AF_PYTHON" -c '
+import json, sys
+warning = sys.stdin.buffer.read().decode("utf-8")
+print(json.dumps({
+    "additionalContext": warning,
+    "hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": warning},
+}))
+'
 exit 0

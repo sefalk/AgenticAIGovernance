@@ -37,9 +37,9 @@ if ($toolName -match 'read|search|find|list|get|problems') {
     exit 0
 }
 
-# Intercept terminal commands: bootstrap env (configurable), block terminal pytest,
+# Intercept shell commands: bootstrap env (configurable), block terminal pytest,
 # and enforce git command quality gates.
-if ($toolName -match 'terminal') {
+if (Test-AfShellTool -ToolName $toolName) {
     $command = $inputData.tool_input.command
     # Fallback: tool_input may arrive as a JSON string
     if (-not $command -and $inputData.tool_input -is [string]) {
@@ -199,7 +199,7 @@ if ($toolName -match 'terminal') {
     $snapDir = git -C $AfCodeRoot rev-parse --absolute-git-dir 2>$null | Select-Object -First 1
     if ($snapDir -and (Test-Path -LiteralPath $snapDir)) {
         $srcDir = Get-AfConfig -Key 'SRC_DIR' -Default 'src'
-        $baseline = git -C $AfCodeRoot status --porcelain -- "$srcDir/" tests/ 2>$null
+        $baseline = git -C $AfCodeRoot status --porcelain --untracked-files=all -- "$srcDir/" tests/ 2>$null
         # Only on success: a failed status would write an empty baseline, and an
         # empty baseline makes every existing change look new.
         if ($LASTEXITCODE -eq 0) {
@@ -207,7 +207,7 @@ if ($toolName -match 'terminal') {
         }
     }
 
-    # Terminal commands allowed (git, investigation, etc.)
+    # Shell commands allowed (git, investigation, etc.)
     Write-Output '{}'
     exit 0
 }
