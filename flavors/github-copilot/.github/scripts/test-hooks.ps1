@@ -14,15 +14,53 @@
 #   .github/scripts/test-hooks.ps1              # Run all tests
 #   .github/scripts/test-hooks.ps1 -Verbose     # Show pass detail
 #   .github/scripts/test-hooks.ps1 -PreflightOnly # Validate the pytest fixture host
+#   .github/scripts/test-hooks.ps1 -SessionContextOnly # SessionStart delivery only
 #
 # Exit codes: 0 = all passed, 1 = failures or missing pytest prerequisite
 
 param(
     [switch]$Verbose,
-    [switch]$PreflightOnly
+    [switch]$PreflightOnly,
+    [switch]$SessionContextOnly
 )
 
 $ErrorActionPreference = 'Stop'
+if ($SessionContextOnly) {
+    # Load only this suite's fixture/assertion definitions, before pytest or shared-venv discovery.
+    $githubDir = (Resolve-Path "$PSScriptRoot/..").Path
+    $scriptDir = Join-Path $githubDir 'hooks/scripts'
+    $script:passed = 0
+    $script:failed = 0
+    $script:errors = @()
+    $tokens = $null
+    $parseErrors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($PSCommandPath, [ref]$tokens, [ref]$parseErrors)
+    if ($parseErrors.Count) { throw "Cannot parse session-context suite: $parseErrors" }
+    $needed = @('Invoke-Hook', 'Invoke-HookInFixture', 'Get-JsonStatementCount',
+        'Assert-True', 'Test-SubjectPresent', 'Assert-Contains', 'Assert-NotContains')
+    $definitions = @($ast.FindAll({
+        param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -in $needed
+    }, $false))
+    if ($definitions.Count -ne $needed.Count) { throw 'Session-context fixture/assertion definitions are missing or duplicated.' }
+    foreach ($definition in $definitions) {
+        . ([scriptblock]::Create($definition.Extent.Text))
+    }
+    $source = [IO.File]::ReadAllText($PSCommandPath)
+    $section = [regex]::Match($source, '(?ms)^# AF588:SESSION-CONTEXT:START\r?\n(.*?)^# AF588:SESSION-CONTEXT:END\r?$')
+    if (-not $section.Success) { throw 'Session-context test section is missing.' }
+    $scSavedConfPath = $env:AF_CONF_PATH
+    $env:AF_CONF_PATH = $null
+    try {
+        . ([scriptblock]::Create($section.Groups[1].Value))
+    } finally {
+        $env:AF_CONF_PATH = $scSavedConfPath
+    }
+    $script:errors | ForEach-Object { Write-Output $_ }
+    Write-Output "Session context: $script:passed passed, $script:failed failed"
+    if ($script:failed) { exit 1 }
+    exit 0
+}
 $githubDir = (Resolve-Path "$PSScriptRoot/..").Path
 $scriptDir = Join-Path $githubDir 'hooks/scripts'
 $suitePath = $MyInvocation.MyCommand.Path
@@ -420,6 +458,10 @@ function Invoke-HookInFixture {
     try {
         Push-Location $fixture
         git init -q 2>&1 | Out-Null
+        # SessionStart reads both branch and last commit; an unborn branch has neither.
+        if ($Script -eq 'session-context.ps1') {
+            git -c user.email=fixture@local -c user.name=fixture commit -q --allow-empty -m 'fixture' 2>&1 | Out-Null
+        }
         if ($Detached) {
             git -c user.email=fixture@local -c user.name=fixture commit -q --allow-empty -m 'fixture' 2>&1 | Out-Null
             git checkout -q --detach 2>&1 | Out-Null
@@ -4939,6 +4981,7 @@ $env:AF_CONF_PATH = $script:savedPolicyPath
 # none of them was ever executed here. The parse and CR gates walked the files;
 # nothing ran them.
 
+# AF588:SESSION-CONTEXT:START
 Write-Output "## session-context.ps1"
 
 # Everything this hook produces is prose an agent then acts on, so a stale or
@@ -4950,35 +4993,76 @@ $scPassLog = '{"domain": {"passed": 12, "total": 12, "exit_code": 0, "last_run":
 # and the counts are the detail, so a case has to let the two disagree.
 $scFailLog = '{"domain": {"passed": 9, "total": 12, "exit_code": 1, "last_run": "2026-01-01T00:00:00"}}'
 
-$scBare = Invoke-Hook -Script 'session-context.ps1' -JsonInput $scStart -Branch 'agent/263-x'
-Assert-Contains "session-context announces the event it answers" `
-    $scBare.Output '"hookEventName":"SessionStart"' `
-    "the client routes on the event name; without it the context is dropped"
+$scBare = Invoke-Hook -Script 'session-context.ps1' -JsonInput $scStart -Branch 'agent/588-session-context' `
+    -ReadBack '.github/logs/.worktree-baseline-s1'
+$scPass = Invoke-Hook -Script 'session-context.ps1' -JsonInput $scStart -Branch 'agent/588-session-context' `
+    -Files @{ '.github/test-log.json' = $scPassLog }
+$scFail = Invoke-Hook -Script 'session-context.ps1' -JsonInput $scStart -Branch 'agent/588-session-context' `
+    -Files @{ '.github/test-log.json' = $scFailLog }
+$scQuoted = Invoke-Hook -Script 'session-context.ps1' -JsonInput $scStart -Branch 'agent/588-session-context' `
+    -Files @{ '.github/logs/.worktree-baseline-previous' = "# created 2026-01-01T00:00:00Z`n# head none`n??`tlost `"quoted`" \path.txt`n" }
+
+$scContexts = @{}
+foreach ($case in @(
+    @{ Name = 'bare'; Result = $scBare },
+    @{ Name = 'PASS'; Result = $scPass },
+    @{ Name = 'FAIL'; Result = $scFail },
+    @{ Name = 'quoted foreign notice'; Result = $scQuoted }
+)) {
+    $name = $case.Name
+    $result = $case.Result
+    $parsed = $null
+    try { $parsed = $result.Output | ConvertFrom-Json -ErrorAction Stop } catch {}
+    Assert-True "session-context $name emits one complete JSON object without stray output" `
+        ($result.ExitCode -eq 0 -and (Get-JsonStatementCount $result.Output) -eq 1 -and
+         $result.Output.TrimStart().StartsWith('{') -and $parsed -is [PSCustomObject]) `
+        $result.Output -Subject $result.Output
+    $context = [string]$parsed.additionalContext
+    $scContexts[$name] = $context
+    Assert-True "session-context $name delivers nonempty top-level additionalContext" `
+        (-not [string]::IsNullOrWhiteSpace($context)) "top-level additionalContext is required" -Subject $result.Output
+    Assert-True "session-context $name retains equal nested context for SessionStart" `
+        ($context -ne '' -and $context -ceq $parsed.hookSpecificOutput.additionalContext -and
+         $parsed.hookSpecificOutput.hookEventName -ceq 'SessionStart') `
+        "top-level context must equal hookSpecificOutput.additionalContext for SessionStart" -Subject $result.Output
+    Assert-Contains "session-context $name preserves the fixture project" $context `
+        '^Project: af-hook-branch-\d+ \|' "project must come from the fixture"
+    Assert-Contains "session-context $name preserves the fixture branch" $context `
+        'Branch: agent/588-session-context \|' "branch must come from the fixture"
+    Assert-Contains "session-context $name preserves the last commit" $context `
+        'Last commit: [0-9a-f]+ fixture \|' "the fixture has a real initial commit"
+    Assert-Contains "session-context $name preserves the working Python version" $context `
+        'Python \d+\.\d+\.\d+' "session context must retain interpreter information"
+    Assert-Contains "session-context $name accurately reports Copilot migration status" $context `
+        ([regex]::Escape('AF: Copilot migration in progress; hook verification status is tracked in #528')) `
+        "hook verification status must point to #528"
+    Assert-True "session-context $name omits the stale Local-only banner from nonempty context" `
+        (-not [string]::IsNullOrWhiteSpace($context) -and
+         $context -notmatch 'Local harness only|guards are unverified') `
+        "nonempty context must not retain the stale Local-only banner" -Subject $result.Output
+}
+Assert-Contains "session-context retains its session-keyed foreign-work baseline" `
+    $scBare.ReadBack '(?m)^# head [0-9a-f]+' "SessionStart must still record the baseline"
+Assert-Contains "session-context preserves quoted and backslash foreign-baseline context" `
+    $scContexts['quoted foreign notice'] ([regex]::Escape('discarded: lost "quoted" \path.txt')) `
+    "JSON delivery must not corrupt the prior-session warning"
 
 # Silence about untested code is the honest answer. A summary produced from an
 # absent log would be read as evidence that the suite had run.
 Assert-NotContains "session-context claims no test state when none was recorded" `
-    $scBare.Output 'Tests:' `
+    $scContexts['bare'] 'Tests:' `
     "an invented summary is worse than none, because it is acted on"
 
-# The guards were built and measured in the Local harness only (#443, owner decision A).
-Assert-Contains "session-context states that only the Local harness is supported" `
-    $scBare.Output 'Local harness only' `
-    "a Copilot-harness session must learn that its guards are unverified"
-
-$scPass = Invoke-Hook -Script 'session-context.ps1' -JsonInput $scStart -Branch 'agent/263-x' `
-    -Files @{ '.github/test-log.json' = $scPassLog }
 Assert-Contains "session-context folds the recorded test state into the context" `
-    $scPass.Output 'Tests: domain=12/12\(PASS,' `
+    $scContexts['PASS'] 'Tests: domain=12/12\(PASS,' `
     "the counts and the verdict both come from the log, not from the prompt"
 
-$scFail = Invoke-Hook -Script 'session-context.ps1' -JsonInput $scStart -Branch 'agent/263-x' `
-    -Files @{ '.github/test-log.json' = $scFailLog }
 Assert-Contains "session-context reads the verdict off the exit code" `
-    $scFail.Output 'domain=9/12\(FAIL,' `
+    $scContexts['FAIL'] 'domain=9/12\(FAIL,' `
     "a scope whose exit code is non-zero is a failing scope whatever the counts say"
 
 Write-Output ""
+# AF588:SESSION-CONTEXT:END
 
 Write-Output "## coordinator-postmerge.ps1"
 

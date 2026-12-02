@@ -11,6 +11,7 @@
 # checkout. Run from anywhere:
 #
 #     bash .github/scripts/test-hooks.sh
+#     bash .github/scripts/test-hooks.sh --session-context-only
 #
 # Two properties hold over every case, and the suite checks itself against
 # both before it checks anything else:
@@ -27,6 +28,40 @@ HOOK_DIR="$GITHUB_DIR/hooks/scripts"
 
 pass=0
 fail=0
+
+if [ "${1:-}" = "--session-context-only" ]; then
+    # Source only the explicitly delimited existing helpers/cases into this process.
+    unset AF_CONF_PATH
+    if [ "$(grep -c '^# AF588:SESSION-CONTEXT:START$' "$0")" -ne 1 ] ||
+       [ "$(grep -c '^# AF588:SESSION-CONTEXT:END$' "$0")" -ne 1 ]; then
+        echo "ERROR: session-context test section is missing or duplicated."
+        exit 1
+    fi
+    if ! af_py=$(bash -c ". '$HOOK_DIR/_common.sh'; printf '%s' \"\$AF_PYTHON\"" 2>/dev/null) || [ -z "$af_py" ]; then
+        echo "ERROR: session-context tests require a working Python JSON parser (not pytest)."
+        exit 1
+    fi
+    source <(awk '
+        /^# AF588:SC-HELPERS:START$/ { emit=1; next }
+        /^# AF588:SC-HELPERS:END$/ { emit=0; next }
+        emit { print }
+    ' "$0")
+    for helper in use_fixture_conf af_policy_conf af_json_statements af_statement_fault \
+                  new_fixture assert_true af_subject_present assert_contains assert_not_contains hook_output; do
+        if ! declare -F "$helper" >/dev/null; then
+            echo "ERROR: session-context helper missing: $helper"
+            exit 1
+        fi
+    done
+    source <(awk '
+        /^# AF588:SESSION-CONTEXT:START$/ { emit=1; next }
+        /^# AF588:SESSION-CONTEXT:END$/ { emit=0; next }
+        emit { print }
+    ' "$0")
+    echo "Session context: $pass passed, $fail failed"
+    [ "$fail" -eq 0 ] && exit 0
+    exit 1
+fi
 
 # ── Declared autonomy policy (issue #108) ────────────────────────────────
 #
@@ -72,6 +107,7 @@ set_policy
 # Inside a fixture, the fixture's own config is the config -- several cases pass
 # one in to test a key (RETRO_DIR, SRC_DIR) and mean that file, not the
 # process-wide declared policy. Call after cd'ing into the fixture.
+# AF588:SC-HELPERS:START
 use_fixture_conf() {
     if [ -f ".github/af-env.conf" ]; then
         AF_CONF_PATH="$PWD/.github/af-env.conf"
@@ -90,6 +126,7 @@ af_policy_conf() {
         printf '%s' "$GITHUB_DIR/af-env.conf"
     fi
 }
+# AF588:SC-HELPERS:END
 
 # The hooks resolve and probe their own interpreter (hooks/scripts/_common.sh),
 # so this harness deliberately does NOT shim a non-functional `python3` away --
@@ -109,6 +146,7 @@ fi
 # Delegated to the interpreter the hooks themselves parse with, which this
 # harness already refuses to run without -- a brace-counting loop in shell
 # would be a second, differently-wrong parser.
+# AF588:SC-HELPERS:START
 af_json_statements() {
     printf '%s' "$1" | "$af_py" -c '
 import json, sys
@@ -157,6 +195,7 @@ new_fixture() {
         exit 1
     fi
 }
+# AF588:SC-HELPERS:END
 
 # run_case <name> <hook> <branch|--detach> <json> <deny|allow|ask|silent|notdeny>
 # 'notdeny' is for cases whose point is that the DENY tier stayed out of it,
@@ -238,6 +277,7 @@ run_case() {
 # cannot tell a condition decided by real output from one decided by nothing.
 # Content assertions therefore belong in assert_contains / assert_not_contains
 # below, which are handed the subject itself.
+# AF588:SC-HELPERS:START
 assert_true() {
     local name="$1" ok="$2" detail="${3:-}"
     if [ "$ok" -eq 1 ]; then
@@ -294,6 +334,7 @@ assert_not_contains() {
             pass=$((pass + 1)) ;;
     esac
 }
+# AF588:SC-HELPERS:END
 
 # Runs an assertion (or a *_case helper) in isolation and reports whether it
 # passed. Command substitution puts it in a subshell, so the tally in this
@@ -860,6 +901,7 @@ esac
 # meant to replace, and a branch assertion would be asserting on that.
 # FILESPEC = relative/path=content (content goes through printf %b), seeded
 # after init so a path under .git survives.
+# AF588:SC-HELPERS:START
 hook_output() {
     local hook="$1" branch="$2" json="$3"; shift 3
     local fixture out _conf spec path content
@@ -867,6 +909,9 @@ hook_output() {
     mkdir -p "$fixture/.github/hooks/scripts"
     cp "${HOOK_SRC:-$HOOK_DIR}/$hook" "$fixture/.github/hooks/scripts/"
     cp "$HOOK_DIR/_common.sh" "$fixture/.github/hooks/scripts/"
+    if [ "$hook" = "session-context.sh" ]; then
+        cp "$HOOK_DIR/_foreign_guard.py" "$fixture/.github/hooks/scripts/"
+    fi
     _conf=$(af_policy_conf); [ -f "$_conf" ] && cp "$_conf" "$fixture/.github/af-env.conf"
     out=$(
         cd "${fixture:?empty fixture path (#248)}" || exit 1
@@ -886,6 +931,7 @@ hook_output() {
     rm -rf "$fixture"
     printf '%s' "$out"
 }
+# AF588:SC-HELPERS:END
 
 # --- session-context.sh ----------------------------------------------------
 #
@@ -893,6 +939,7 @@ hook_output() {
 # branch or a stale test summary is not a crash -- it is a session that starts
 # on a false premise and never says so.
 
+# AF588:SESSION-CONTEXT:START
 echo "## session-context.sh"
 
 SC_START='{"session_id":"s1","source":"startup","transcript_path":"/none"}'
@@ -901,34 +948,67 @@ TEST_LOG_PASS='{"domain": {"passed": 12, "total": 12, "exit_code": 0, "last_run"
 # the counts are the detail, so the two have to be able to disagree in a case.
 TEST_LOG_FAIL='{"domain": {"passed": 9, "total": 12, "exit_code": 1, "last_run": "2026-01-01T00:00:00"}}'
 
-sc_out=$(hook_output session-context.sh agent/72-x "$SC_START")
+sc_out=$(hook_output session-context.sh agent/588-session-context "$SC_START")
+sc_pass=$(hook_output session-context.sh agent/588-session-context "$SC_START" \
+    ".github/test-log.json=$TEST_LOG_PASS")
+sc_fail=$(hook_output session-context.sh agent/588-session-context "$SC_START" \
+    ".github/test-log.json=$TEST_LOG_FAIL")
+sc_quoted=$(hook_output session-context.sh agent/588-session-context "$SC_START" \
+    '.github/logs/.worktree-baseline-previous=# created 2026-01-01T00:00:00Z\n# head none\n??\tlost "quoted" \\path.txt\n')
 
-assert_contains "session-context announces the event it answers" \
-    "$sc_out" '"hookEventName":"SessionStart"'
-assert_contains "session-context reports the branch the session started on" \
-    "$sc_out" 'Branch: agent/72-x'
-assert_true "session-context makes exactly one statement" \
-    "$([ "$(af_json_statements "$sc_out")" = "1" ] && echo 1 || echo 0)" \
-    "$(af_statement_fault "$(af_json_statements "$sc_out")"): $sc_out"
+declare -A sc_contexts
+for sc_case in "bare=$sc_out" "PASS=$sc_pass" "FAIL=$sc_fail" "quoted foreign notice=$sc_quoted"; do
+    sc_name="${sc_case%%=*}"
+    sc_json="${sc_case#*=}"
+    assert_true "session-context $sc_name emits one complete JSON object without stray output" \
+        "$(printf '%s' "$sc_json" | "$af_py" -c 'import json,sys; assert isinstance(json.load(sys.stdin), dict)' 2>/dev/null && echo 1 || echo 0)" \
+        "$sc_json"
+    sc_context=$(printf '%s' "$sc_json" | "$af_py" -c 'import json,sys; print(json.load(sys.stdin).get("additionalContext", ""), end="")' 2>/dev/null) || sc_context=''
+    sc_contexts["$sc_name"]="$sc_context"
+    assert_true "session-context $sc_name delivers nonempty top-level additionalContext" \
+        "$([ -n "${sc_context//[[:space:]]/}" ] && echo 1 || echo 0)" \
+        "top-level additionalContext is required"
+    assert_true "session-context $sc_name retains equal nested context for SessionStart" \
+        "$(printf '%s' "$sc_json" | "$af_py" -c '
+import json, sys
+obj = json.load(sys.stdin)
+context = obj.get("additionalContext")
+assert isinstance(context, str) and context.strip()
+assert context == obj["hookSpecificOutput"]["additionalContext"]
+assert obj["hookSpecificOutput"]["hookEventName"] == "SessionStart"
+' 2>/dev/null && echo 1 || echo 0)" \
+        "top-level context must equal hookSpecificOutput.additionalContext for SessionStart"
+    assert_true "session-context $sc_name preserves the fixture project" \
+        "$([[ "$sc_context" =~ ^Project:\ tmp\.[[:alnum:]]+\ \| ]] && echo 1 || echo 0)" \
+        "project must come from the throwaway fixture: $sc_context"
+    assert_contains "session-context $sc_name preserves the fixture branch" "$sc_context" 'Branch: agent/588-session-context |'
+    assert_true "session-context $sc_name preserves the last commit" \
+        "$([[ "$sc_context" =~ Last\ commit:\ [0-9a-f]+\ fixture\ \| ]] && echo 1 || echo 0)" \
+        "the fixture has a real initial commit: $sc_context"
+    assert_true "session-context $sc_name preserves the working Python version" \
+        "$([[ "$sc_context" =~ Python\ [0-9]+\.[0-9]+\.[0-9]+ ]] && echo 1 || echo 0)" \
+        "session context must retain interpreter information: $sc_context"
+    assert_contains "session-context $sc_name accurately reports Copilot migration status" \
+        "$sc_context" 'AF: Copilot migration in progress; hook verification status is tracked in #528' \
+        'hook verification status must point to #528'
+    assert_true "session-context $sc_name omits the stale Local-only banner from nonempty context" \
+        "$([ -n "${sc_context//[[:space:]]/}" ] && [[ "$sc_context" != *'Local harness only'* && "$sc_context" != *'guards are unverified'* ]] && echo 1 || echo 0)" \
+        "nonempty context must not retain the stale Local-only banner"
+done
+assert_contains "session-context preserves quoted and backslash foreign-baseline context" \
+    "${sc_contexts[quoted foreign notice]}" 'discarded: lost "quoted" \path.txt'
 
 # Silence about untested code is the honest answer; a summary invented from an
 # absent log would be read as evidence the suite had run.
 assert_not_contains "session-context claims no test state when none was recorded" \
-    "$sc_out" 'Tests:'
+    "${sc_contexts[bare]}" 'Tests:'
 
-# The guards were built and measured in the Local harness only (#443, owner decision A).
-assert_contains "session-context states that only the Local harness is supported" \
-    "$sc_out" 'Local harness only'
-
-sc_pass=$(hook_output session-context.sh agent/72-x "$SC_START" \
-    ".github/test-log.json=$TEST_LOG_PASS")
 assert_contains "session-context folds the recorded test state into the context" \
-    "$sc_pass" 'Tests: domain=12/12(PASS,'
+    "${sc_contexts[PASS]}" 'Tests: domain=12/12(PASS,'
 
-sc_fail=$(hook_output session-context.sh agent/72-x "$SC_START" \
-    ".github/test-log.json=$TEST_LOG_FAIL")
 assert_contains "session-context reads the verdict off the exit code" \
-    "$sc_fail" 'domain=9/12(FAIL,'
+    "${sc_contexts[FAIL]}" 'domain=9/12(FAIL,'
+# AF588:SESSION-CONTEXT:END
 
 # --- coordinator-postmerge.sh ----------------------------------------------
 #
