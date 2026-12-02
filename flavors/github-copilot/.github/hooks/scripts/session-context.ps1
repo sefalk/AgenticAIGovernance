@@ -1,9 +1,9 @@
-# SessionStart hook: Injects git and environment context into the agent session.
+# SessionStart hook: Produces git and environment context for the agent session.
 # Input:  JSON via stdin (common fields + source)
 # Output: JSON with additionalContext
 #
-# This gives every agent session automatic awareness of the current branch,
-# last commit, and Python version -- no manual prompting needed.
+# Context includes the current branch, last commit, and Python version.
+# Copilot hook verification status is tracked in #528.
 
 $ErrorActionPreference = 'SilentlyContinue'
 
@@ -87,10 +87,11 @@ if ($AfPython -and $AfCodeRoot -and (Test-Path $fgCore)) {
 }
 
 # Build context string
-$context = "Project: $project | Branch: $branch | Last commit: $commit | $pyVer$testLogSummary$pythonNotice$foreignNotice | AF: Local harness only; in the Copilot harness its guards are unverified (#443)"
+$context = "Project: $project | Branch: $branch | Last commit: $commit | $pyVer$testLogSummary$pythonNotice$foreignNotice | AF: Copilot migration in progress; hook verification status is tracked in #528"
 
-# Return JSON
+# Return both context forms; hook verification status is tracked in #528.
 @{
+    additionalContext  = $context
     hookSpecificOutput = @{
         hookEventName     = 'SessionStart'
         additionalContext = $context
