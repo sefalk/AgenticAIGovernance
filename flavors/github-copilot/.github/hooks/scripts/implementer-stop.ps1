@@ -10,8 +10,8 @@
 # ignore commits, and ruff linting (SRC_DIR/ AND tests/). Linting is mirrored
 # here from refactorer-stop because the Refactor step is optional.
 #
-# Fires as SubagentStop when the implementer is invoked by the coordinator.
-# Requires chat.useCustomAgentHooks = true in .vscode/settings.json.
+# Frontmatter is retained for the selected-agent path. The native workspace
+# dispatcher template is inactive until live role-policy acceptance (#586).
 
 $ErrorActionPreference = 'SilentlyContinue'
 

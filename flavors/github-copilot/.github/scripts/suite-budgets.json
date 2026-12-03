@@ -43,6 +43,7 @@
     "test-run-tests.ps1": 170,
     "test-secret-fixtures.ps1": 30,
     "test-session-cost.ps1": 50,
+    "test-subagent-gate.ps1": 80,
     "test-suite-budgets.ps1": 30,
     "test-suite-portability.ps1": 100,
     "test-suite-scope.ps1": 30,

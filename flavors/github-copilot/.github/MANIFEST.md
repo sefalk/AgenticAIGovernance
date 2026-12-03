@@ -334,7 +334,7 @@ Configuration lives in `.github/hooks/*.json`.
 | `PreToolUse` | Safety Gate | Three-tier classifier: auto-approve safe commands, prompt durable changes, hard-deny `rm -rf`/`DROP TABLE`/force push/etc. |
 | `PostToolUse` | Secret Scan | Scans edited files for hardcoded secrets (gitleaks or regex fallback) |
 | `Stop` | Test Gate | Runs `pytest tests/ -q --tb=line` before session ends |
-| `SubagentStop` | Documenter Artifact Gate | Blocks on a missing workflow log or retro snippet, then appends the ADVISORY `cost:` block to the log |
+| `SubagentStop` | Worker Exit Gates | Inactive native `subagent-gate` template routes worker exit checks after live acceptance; agent frontmatter is retained for the directly selected path (#586) |
 
 ### Hook Output Control
 
