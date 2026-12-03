@@ -10,6 +10,7 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -46,7 +47,7 @@ def _payload(raw: bytes) -> dict[str, Any]:
     return translate(parsed, "SubagentStop")
 
 
-def _identity(payload: dict[str, Any], key: str) -> str:
+def _payload_text(payload: dict[str, Any], key: str) -> str:
     value = payload.get(key)
     if not isinstance(value, str) or not AGENT_ID.fullmatch(value):
         raise ValueError(f"missing or invalid {key}")
@@ -59,8 +60,8 @@ def _worker_role(payload: dict[str, Any]) -> str | None:
     named_worker = isinstance(name, str) and name.lower() in ROLES
     if isinstance(role, str) and role and role.lower() not in ROLES and not named_worker:
         return None
-    role = _identity(payload, "agent_type")
-    if "agent_name" in payload and _identity(payload, "agent_name") != role:
+    role = _payload_text(payload, "agent_type")
+    if "agent_name" in payload and _payload_text(payload, "agent_name") != role:
         raise ValueError("agent_type contradicts agent_name")
     if role not in ROLES:
         raise ValueError("worker role does not match the exact allowlist")
@@ -109,7 +110,7 @@ def _nested_verdict(parsed: dict[str, Any]) -> dict[str, Any] | None:
     return nested
 
 
-def _verdict(raw: bytes) -> dict[str, Any]:
+def _gate_verdict(raw: bytes) -> dict[str, Any]:
     parsed = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique_object)
     if not isinstance(parsed, dict):
         raise ValueError("role gate output must be a JSON object")
@@ -163,7 +164,9 @@ def _run_gate(payload: dict[str, Any], gate: Path, shell: str) -> dict[str, Any]
             str(gate),
         ]
         if shell == "powershell"
-        else ["bash", str(gate)]
+        # PATH order, not CreateProcess order: on Windows a bare "bash" finds
+        # System32's WSL launcher before Git Bash, which then fails silently.
+        else [shutil.which("bash") or "bash", str(gate)]
     )
     done = subprocess.run(
         command,
@@ -177,7 +180,7 @@ def _run_gate(payload: dict[str, Any], gate: Path, shell: str) -> dict[str, Any]
     if done.returncode:
         detail = done.stderr.decode("utf-8", errors="replace").strip()[:400]
         raise ValueError(f"role gate exited {done.returncode}: {detail}")
-    return _verdict(done.stdout)
+    return _gate_verdict(done.stdout)
 
 
 def dispatch(raw: bytes, gate_dir: Path, receipts: Path, shell: str) -> dict[str, Any]:
@@ -195,8 +198,8 @@ def dispatch(raw: bytes, gate_dir: Path, receipts: Path, shell: str) -> dict[str
         if role is None:
             return {}
         active = _retry_flag(payload)
-        session = _identity(payload, "session_id")
-        child = _identity(payload, "agent_id")
+        session = _payload_text(payload, "session_id")
+        child = _payload_text(payload, "agent_id")
     except (ValueError, UnicodeError) as exc:
         return _failure(str(exc), active)
 
