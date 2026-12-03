@@ -243,6 +243,18 @@
       ".github/scripts/tool-catalogue-report.py",
       ".github/scripts/collect-session-cost.py"
     ],
+    "test-subagent-gate.ps1": [
+      ".github/hooks/scripts/subagent-gate.py",
+      ".github/hooks/scripts/_native_adapter.py",
+      ".github/hooks/scripts/_baseline.py",
+      ".github/hooks/subagent-gate.json.template",
+      ".github/hooks/scripts/implementer-stop.ps1",
+      ".github/hooks/scripts/implementer-stop.sh",
+      ".github/hooks/scripts/_common.ps1",
+      ".github/hooks/scripts/_common.sh",
+      ".github/hooks/agent-hooks.json",
+      ".github/agents/**"
+    ],
     "test-turn-receipt.ps1": [
       ".github/hooks/scripts/turn-receipt.py",
       ".github/hooks/scripts/turn-receipt.ps1",

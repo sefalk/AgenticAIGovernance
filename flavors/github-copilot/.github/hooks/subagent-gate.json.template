@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "hooks": {
+    "subagentStop": [
+      {
+        "type": "command",
+        "exec": "python",
+        "args": [".github\\hooks\\scripts\\subagent-gate.py"],
+        "timeoutSec": 300
+      }
+    ]
+  }
+}

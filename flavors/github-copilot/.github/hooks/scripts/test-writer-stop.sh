@@ -9,8 +9,8 @@
 #
 # Also checks provenance markers on newly created test files (H5).
 #
-# Fires as SubagentStop when the test-writer is invoked by the coordinator.
-# Requires chat.useCustomAgentHooks = true in .vscode/settings.json.
+# Frontmatter is retained for the selected-agent path. The native workspace
+# dispatcher template is inactive until live role-policy acceptance (#586).
 
 set -uo pipefail
 

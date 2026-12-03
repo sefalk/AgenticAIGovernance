@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Agent-scoped SubagentStop hook for the compliance-checker (issue #286).
+# Compliance-checker exit gate (issue #286). Frontmatter is retained; the
+# native workspace dispatcher template remains inactive pending live checks (#586).
 #
 # Thin dialect wrapper (issue #287). The gate -- a report quoting `path:line`
 # with no read_file call behind it is blocked -- lives in

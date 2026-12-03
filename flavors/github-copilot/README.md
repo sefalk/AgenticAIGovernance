@@ -521,6 +521,36 @@ in their `.agent.md` YAML frontmatter. These fire only when that agent is active
 
 Requires `chat.useCustomAgentHooks: true` in `.vscode/settings.json`.
 
+Frontmatter `Stop`/`SubagentStop` commands did not execute in the measured
+VS Code Copilot task-subagent path (#586). The native workspace registration
+in `hooks/subagent-gate.json.template` is **inactive** until a fresh role-policy
+live check passes. It invokes one Python dispatcher, `subagent-gate.py`,
+which routes exact worker identities to their existing gates:
+
+| Gate | Agent | What It Does |
+|---|---|---|
+| **Green Gate** | implementer | Blocks if tests fail after implementation |
+| **Red Gate** | test-writer | Blocks if all tests pass (tests must FAIL) |
+| **Refactor Gate** | refactorer | Blocks if tests fail or new files created |
+| **Artifact Gate** | documenter | Blocks if workflow log or retro is missing |
+| **Citation Gate** | compliance-checker | Blocks a report citing `path:line` it never read |
+
+The dispatcher normalizes snake/camel/Pascal identity fields, refuses conflicting
+aliases and malformed input, and persists a per-session/child/stop-phase receipt.
+Duplicate events replay the verdict without rerunning the gate; a duplicate
+block never becomes an empty pass. Failures block the first stop and report an
+explicit unknown verdict on an already-active retry.
+Worker payloads require a boolean `stop_hook_active`; absent phase metadata
+is reported before creating a receipt. Non-worker display names are not
+constrained to AF identifier syntax. Nested and top-level block reasons agree,
+including the complete-result restatement required by replace-on-retry.
+
+Keep agent frontmatter for directly selected agents. Resolve the template's
+Python executable against the project interpreter before activation. Simultaneous
+CLI/global execution and role-scoped `PreToolUse` delivery to subagents remain
+unmeasured; do not enable both stop paths without a duplication/isolation check.
+Copilot transcript readers and telemetry are a separate follow-up (#587).
+
 Configure global hooks via `.github/hooks/*.json`.
 See `hooks/README.md` for detailed format and templates.
 

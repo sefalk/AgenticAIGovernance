@@ -14,8 +14,8 @@
 # being marked COMPLETED. Any documenter call made before the workflow ends
 # terminates without these artifacts — see Gate 0.
 #
-# Fires as SubagentStop when the documenter is invoked by the coordinator.
-# Requires chat.useCustomAgentHooks = true in .vscode/settings.json.
+# Frontmatter is retained for the selected-agent path. The native workspace
+# dispatcher template is inactive until live role-policy acceptance (#586).
 
 set -uo pipefail
 

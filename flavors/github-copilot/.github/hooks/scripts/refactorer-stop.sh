@@ -11,8 +11,8 @@
 # Gate 4: Each new type:ignore / pyright:ignore / noqa is its own commit.
 # Gate 5: ruff linting on changed files under SRC_DIR/ AND tests/.
 #
-# Fires as SubagentStop when the refactorer is invoked by the coordinator.
-# Requires chat.useCustomAgentHooks = true in .vscode/settings.json.
+# Frontmatter is retained for the selected-agent path. The native workspace
+# dispatcher template is inactive until live role-policy acceptance (#586).
 
 set -uo pipefail
 
