@@ -431,6 +431,26 @@ the session gives a chance to:
 
 Regression tests: `scripts/test-session-cost.ps1`.
 
+## Copilot-native usage block (#587)
+
+The documenter Stop hook appends a separate `copilot_usage:` block when the
+Agent Host event store is available. It reads the exact session's incremental
+SQLite snapshot written by `cost-snapshot`; it does not search for a recent
+session or use the legacy debug-log cost as a substitute when native events
+exist.
+
+```yaml
+copilot_usage: {"available":true,"coverage":"full","unit":"nano-AIU","nano_aiu_total":123456789,"nano_aiu_lower_bound":123456789,"retention":"unknown","otel":"unknown"}
+```
+
+`totalNanoAiu` is GitHub's reported Nano-AIU value; it is not converted to
+credits or currency. `nano_aiu_total` is present only with full event coverage;
+otherwise it is withheld and any surviving amount is explicitly a lower bound.
+Missing events, incomplete usage records, and unknown retention or OTel
+configuration remain explicit. Hook success is never interpreted as a gate
+PASS. The block contains a one-way session hash rather than a raw session ID
+and no prompt or hook output text.
+
 ## The `agent_invocations:` block
 
 Also appended by `documenter-stop`, from the filenames the editor writes for

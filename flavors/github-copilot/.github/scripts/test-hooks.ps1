@@ -4476,6 +4476,7 @@ $csJson = @{
 } | ConvertTo-Json -Compress
 $csCollector = @{
     '.github/scripts/collect-session-cost.py' = (Get-Content (Join-Path $githubDir 'scripts/collect-session-cost.py') -Raw)
+    '.github/scripts/copilot_session_events.py' = (Get-Content (Join-Path $githubDir 'scripts/copilot_session_events.py') -Raw)
     '.github/hooks/scripts/cost-snapshot.py'  = (Get-Content (Join-Path $scriptDir 'cost-snapshot.py') -Raw -ErrorAction SilentlyContinue)
 }
 
@@ -4538,6 +4539,7 @@ $trJson = @{
 } | ConvertTo-Json -Compress
 $trStubs = @{
     '.github/scripts/gate-health.py'         = (Get-Content (Join-Path $githubDir 'scripts/gate-health.py') -Raw)
+    '.github/scripts/copilot_session_events.py' = (Get-Content (Join-Path $githubDir 'scripts/copilot_session_events.py') -Raw)
     '.github/hooks/scripts/turn-receipt.py'  = (Get-Content (Join-Path $scriptDir 'turn-receipt.py') -Raw -ErrorAction SilentlyContinue)
     '.github/hooks/scripts/_agentlog.py'     = (Get-Content (Join-Path $scriptDir '_agentlog.py') -Raw)
 }

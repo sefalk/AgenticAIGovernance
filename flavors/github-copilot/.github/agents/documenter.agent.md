@@ -204,9 +204,11 @@ fixes present there must not be assumed present here — that belongs in the
 note, not in the version. It is free text, it is optional, and nothing parses
 it.
 
-**Do not write a `cost:` block.** Your Stop hook measures the session and
-appends it after your artifact gate passes. Never estimate or transcribe those
-numbers — an unmeasured cost is worse than none.
+**Do not write a `cost:` or `copilot_usage:` block.** Your Stop hook appends
+the applicable machine-measured report after your artifact gate passes. Never
+estimate or transcribe those numbers — an unmeasured cost is worse than none.
+The Copilot-native block uses Nano-AIU, not credits or currency, and explicitly
+withholds totals when event coverage is incomplete.
 
 ## Provenance Marker Verification
 

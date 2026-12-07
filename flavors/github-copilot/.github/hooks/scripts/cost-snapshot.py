@@ -24,12 +24,26 @@ SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
 def session_dir(payload: dict) -> Path | None:
-    sid = str(payload.get("session_id") or "")
+    sid = str(payload.get("session_id") or payload.get("sessionId") or "")
     transcript = str(payload.get("transcript_path") or "")
     if not SESSION_ID.fullmatch(sid) or not transcript:
         return None
     # <ws>/GitHub.copilot-chat/transcripts/<sid>.jsonl -> .../debug-logs/<sid>
     return Path(transcript).parent.parent / "debug-logs" / sid
+
+
+def resolve_agent_events_file(payload: dict) -> tuple[str, Path | None]:
+    """Resolve the host event file by its exact session id."""
+    sid = str(payload.get("session_id") or payload.get("sessionId") or "")
+    if not SESSION_ID.fullmatch(sid):
+        return "", None
+    root = Path(__file__).resolve().parents[3]
+    scripts = root / ".github" / "scripts"
+    if str(scripts) not in sys.path:
+        sys.path.insert(0, str(scripts))
+    import copilot_session_events
+
+    return sid, copilot_session_events.session_events_path(payload)
 
 
 def launch(argv: list[str]) -> None:
@@ -48,12 +62,33 @@ def launch(argv: list[str]) -> None:
 def main() -> int:
     try:
         payload = json.loads(sys.stdin.read() or "{}")
-        target = session_dir(payload) if isinstance(payload, dict) else None
+        payload = payload if isinstance(payload, dict) else {}
+        target = session_dir(payload)
+        sid, events_file = resolve_agent_events_file(payload)
         root = Path(__file__).resolve().parents[3]
-        collector = root / ".github" / "scripts" / "collect-session-cost.py"
-        store = root / ".github" / "logs" / "cost" / "sessions"
-        if target is not None and target.is_dir() and collector.is_file():
-            launch([sys.executable, str(collector), "--session-dir", str(target), "--store", str(store), "--snapshot"])
+        scripts = root / ".github" / "scripts"
+        if events_file is not None and events_file.is_file():
+            collector = scripts / "copilot_session_events.py"
+            store = root / ".github" / "logs" / "cost" / "copilot-sessions"
+            if collector.is_file():
+                launch(
+                    [
+                        sys.executable,
+                        str(collector),
+                        "--events-file",
+                        str(events_file),
+                        "--session-id",
+                        sid,
+                        "--store",
+                        str(store),
+                        "--snapshot",
+                    ]
+                )
+        else:
+            collector = scripts / "collect-session-cost.py"
+            store = root / ".github" / "logs" / "cost" / "sessions"
+            if target is not None and target.is_dir() and collector.is_file():
+                launch([sys.executable, str(collector), "--session-dir", str(target), "--store", str(store), "--snapshot"])
     except (OSError, ValueError):
         # Advisory: a failed refresh is retried by the next Stop.
         pass

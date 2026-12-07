@@ -21,6 +21,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import sqlite3
 import sys
 import time
 from collections import Counter
@@ -50,12 +51,50 @@ def session_dir(payload: dict) -> Path | None:
     override = os.environ.get("AF_SESSION_DIR")
     if override:
         return Path(override)
-    sid = str(payload.get("session_id") or "")
-    transcript = str(payload.get("transcript_path") or "")
+    sid = str(payload.get("session_id") or payload.get("sessionId") or "")
+    transcript = str(payload.get("transcript_path") or payload.get("transcriptPath") or "")
     if not sid or not transcript or any(c in sid for c in "/\\:"):
         return None
     # <ws>/GitHub.copilot-chat/transcripts/<sid>.jsonl -> .../debug-logs/<sid>
     return Path(transcript).parent.parent / "debug-logs" / sid
+
+
+def _copilot_reader() -> ModuleType:
+    """Load the session event reader from this deployed flavor."""
+    root = Path(__file__).resolve().parents[3]
+    scripts = root / ".github" / "scripts"
+    if str(scripts) not in sys.path:
+        sys.path.insert(0, str(scripts))
+    import copilot_session_events
+
+    return copilot_session_events
+
+
+def copilot_events_file(payload: dict) -> tuple[str, Path | None]:
+    """Resolve the event file for the exact session, if the hook names one."""
+    copilot_session_events = _copilot_reader()
+    sid = str(payload.get("session_id") or payload.get("sessionId") or "")
+    return sid, copilot_session_events.session_events_path(payload)
+
+
+def copilot_receipt(payload: dict, events_file: Path | None = None) -> dict[str, str]:
+    """Read an exact-session Copilot receipt, without inferring a passing gate."""
+    copilot_session_events = _copilot_reader()
+    sid = str(payload.get("session_id") or payload.get("sessionId") or "")
+    resolved_file = copilot_session_events.session_events_path(payload)
+    events_file = events_file or resolved_file
+    if events_file is None:
+        return {"systemMessage": "Copilot turn receipt unavailable: session id is missing; no PASS inferred."}
+    if not events_file.is_file():
+        return {"systemMessage": "Copilot turn receipt unavailable: session events file is missing; no PASS inferred."}
+
+    root = Path(__file__).resolve().parents[3]
+    store = root / ".github" / "logs" / "cost" / "copilot-sessions"
+    try:
+        copilot_session_events.refresh(events_file, sid, store, max_tail_bytes=8 * 1024 * 1024)
+    except (OSError, ValueError, sqlite3.Error):
+        return {"systemMessage": "Copilot turn receipt unavailable: session events could not be indexed; no PASS inferred."}
+    return copilot_session_events.receipt(store, sid, payload.get("timestamp"))
 
 
 def _ms(stamp: object) -> int:
@@ -86,15 +125,26 @@ def findings(spans: list[dict], now: int, health: ModuleType) -> Counter:
 def main() -> int:
     try:
         payload = json.loads(sys.stdin.read() or "{}")
-        directory = session_dir(payload) if isinstance(payload, dict) else None
+        payload = payload if isinstance(payload, dict) else {}
+        directory = session_dir(payload)
+        events_file = None
+        if not os.environ.get("AF_SESSION_DIR"):
+            _, events_file = copilot_events_file(payload)
+        if events_file is not None and events_file.is_file():
+            print(json.dumps(copilot_receipt(payload, events_file), separators=(",", ":")))
+            return 0
         if directory is not None and directory.is_dir():
             hits = findings(_agentlog.hook_spans(str(directory)), _ms(payload.get("timestamp")), _gate_health())
             if hits:
                 parts = [f"{script} {what}" + (f" x{n}" if n > 1 else "") for (script, what), n in sorted(hits.items())]
                 print(json.dumps({"systemMessage": "turn findings (#478): " + "; ".join(parts)}))
                 return 0
+        else:
+            print(json.dumps(copilot_receipt(payload), separators=(",", ":")))
+            return 0
     except (OSError, ValueError, ImportError, AttributeError):
-        pass
+        print('{"systemMessage":"Copilot turn receipt unavailable: telemetry reader failed; no PASS inferred."}')
+        return 0
     print("{}")
     return 0
 

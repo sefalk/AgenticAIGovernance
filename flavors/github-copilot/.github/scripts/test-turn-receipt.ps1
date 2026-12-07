@@ -35,6 +35,7 @@ New-Item -ItemType Directory -Path $fixtureDir -Force | Out-Null
 $SID = 'a4780000-0000-4000-8000-000000000478'
 $NOW = [DateTimeOffset]::new(2026, 11, 3, 10, 0, 0, [TimeSpan]::Zero)
 $NOWMS = $NOW.ToUnixTimeMilliseconds()
+$copilotDb = $null
 
 function Span([string]$Event, [string]$Script, [int]$Offset, [string]$Output, [string]$InputText = '{}') {
     [ordered]@{
@@ -133,7 +134,40 @@ try {
     Add-Result 'C1_a_clean_turn_is_silent' ($r.Exit -eq 0 -and (Get-Message $r.Out) -eq '') "out=$($r.Out)"
 
     $r = Invoke-Receipt (Join-Path $fixtureDir 'absent')
-    Add-Result 'C2_no_session_is_silent_not_an_error' ($r.Exit -eq 0 -and (Get-Message $r.Out) -eq '') "out=$($r.Out)"
+    Add-Result 'C2_missing_Copilot_events_are_explicitly_unavailable' `
+        ($r.Exit -eq 0 -and (Get-Message $r.Out) -match 'unavailable' -and (Get-Message $r.Out) -match 'no PASS inferred') "out=$($r.Out)"
+
+    $nativeSid = 'a4780000-0000-4000-8000-000000000479'
+    $nativeRoot = Join-Path $fixtureDir 'native-events'
+    $nativeSession = Join-Path $nativeRoot $nativeSid
+    New-Item -ItemType Directory -Path $nativeSession -Force | Out-Null
+    $nativeEvents = @(
+        [ordered]@{ type = 'session.start'; id = 'native-start'; timestamp = $NOW.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
+            data = @{ sessionId = $nativeSid } },
+        [ordered]@{ type = 'user.message'; id = 'native-user'; timestamp = $NOW.AddSeconds(-1).UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
+            data = @{} },
+        [ordered]@{ type = 'hook.start'; id = 'native-stop'; timestamp = $NOW.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
+            data = @{ hookInvocationId = 'native-stop'; hookType = 'agentStop'; input = @{ sessionId = $nativeSid; timestamp = $NOWMS } } }
+    ) | ForEach-Object { $_ | ConvertTo-Json -Compress -Depth 6 }
+    [IO.File]::WriteAllLines((Join-Path $nativeSession 'events.jsonl'), [string[]]$nativeEvents)
+    $nativePayload = @{ session_id = $nativeSid; timestamp = $NOW.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
+        hook_event_name = 'Stop' } | ConvertTo-Json -Compress
+    $previousEventsRoot = $env:AF_SESSION_EVENTS_ROOT
+    $copilotStore = Join-Path (Split-Path -Parent $scriptDir) 'logs/cost/copilot-sessions'
+    $copilotDb = Join-Path $copilotStore "$nativeSid.sqlite3"
+    $env:AF_SESSION_EVENTS_ROOT = $nativeRoot
+    try {
+        $nativeOut = ($nativePayload | powershell -NoProfile -ExecutionPolicy Bypass -File $wrapper 2>&1 | Out-String).Trim()
+    } finally {
+        if ($null -eq $previousEventsRoot) {
+            Remove-Item Env:AF_SESSION_EVENTS_ROOT -ErrorAction SilentlyContinue
+        } else {
+            $env:AF_SESSION_EVENTS_ROOT = $previousEventsRoot
+        }
+    }
+    $nativeMessage = Get-Message $nativeOut
+    Add-Result 'C4_exact_Copilot_events_are_indexed_without_inventing_PASS' `
+        ($nativeMessage -match 'no explicit gate verdict was recorded' -and $nativeMessage -match 'hook success is not a PASS') "out=$nativeOut"
 
     # First turn of a session: no earlier Stop, so the whole session so far counts.
     $r = Invoke-Receipt $firstDir
@@ -212,6 +246,9 @@ try {
         Add-Result 'P1_both_dialects_print_the_same_line' ($rs.Exit -eq 0 -and $rs.Out -eq $rp.Out -and $rp.Out -match 'systemMessage') "sh=$($rs.Out) ps=$($rp.Out)"
     }
 } finally {
+    if ($copilotDb) {
+        Remove-Item -LiteralPath @($copilotDb, "$copilotDb-wal", "$copilotDb-shm") -Force -ErrorAction SilentlyContinue
+    }
     Remove-Item $fixtureDir -Recurse -Force -ErrorAction SilentlyContinue
 }
 

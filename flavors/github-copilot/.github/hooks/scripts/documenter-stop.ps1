@@ -324,15 +324,11 @@ try {
 
     $hookInput = $null
     if ($stdinRaw) { $hookInput = $stdinRaw | ConvertFrom-Json }
-    $sid = $hookInput.session_id
+    $sid = if ($hookInput.session_id) { $hookInput.session_id } else { $hookInput.sessionId }
     $transcript = $hookInput.transcript_path
+    if (-not $transcript) { $transcript = $hookInput.transcriptPath }
 
-    if ($sid -and $transcript) {
-        # <ws>/GitHub.copilot-chat/transcripts/<sid>.jsonl -> .../debug-logs/<sid>
-        $chatDir = Split-Path -Parent (Split-Path -Parent $transcript)
-        $sessionDir = Join-Path (Join-Path $chatDir 'debug-logs') $sid
-
-        $collector = '.github/scripts/collect-session-cost.py'
+    if ($sid -match '^[A-Za-z0-9][A-Za-z0-9._-]*$') {
         $python = $null
         foreach ($c in @('.venv/Scripts/python.exe', '.venv/bin/python')) {
             if (Test-Path $c) { $python = $c; break }
@@ -343,39 +339,64 @@ try {
             $python = $AfPython
         }
 
-        if ($python -and (Test-Path $collector)) {
-            # Oldest commit on the branch approximates the workflow start;
-            # a session that began later means earlier phases are unlogged.
-            $collectorArgs = @('--session-dir', $sessionDir)
-            $base = if ($BASE_BRANCH) { $BASE_BRANCH } else { 'dev' }
-            $stamps = & git log --format=%ct "$base..HEAD" 2>$null
-            if ($stamps) {
-                $oldest = @($stamps)[-1]
-                $collectorArgs += @('--workflow-start', ([string]([int64]$oldest * 1000)))
+        if ($python) {
+            $costDir = Join-Path (Split-Path -Parent $logPath) 'cost'
+            $nativeStore = Join-Path $costDir 'copilot-sessions'
+            $eventsRoot = if ($env:AF_SESSION_EVENTS_ROOT) {
+                $env:AF_SESSION_EVENTS_ROOT
+            } else {
+                Join-Path $HOME '.copilot/session-state'
+            }
+            $eventsFile = Join-Path (Join-Path $eventsRoot $sid) 'events.jsonl'
+            if ($transcript -and (Split-Path -Leaf $transcript) -eq 'events.jsonl' -and
+                (Split-Path -Leaf (Split-Path -Parent $transcript)) -eq $sid) {
+                $eventsFile = $transcript
             }
 
-            # The debug log the numbers come from expires; these rows do not.
-            # They sit beside the workflow log, under the same .gitignore that
-            # keeps verbatim prompts out of the repository (#253).
-            $costDir = Join-Path (Split-Path -Parent $logPath) 'cost'
-            $collectorArgs += @('--facts-out', (Join-Path $costDir "$workflowId.facts.ndjson"))
-            $collectorArgs += @('--entities-out', (Join-Path $costDir "$workflowId.entities.ndjson"))
-            # The block is the union of every snapshot cost-snapshot took, so a
-            # log that lost its head since then still yields its total (#457).
-            $collectorArgs += @('--store', (Join-Path $costDir 'sessions'))
+            $chatDir = if ($transcript) { Split-Path -Parent (Split-Path -Parent $transcript) } else { '' }
+            $sessionDir = if ($chatDir) { Join-Path (Join-Path $chatDir 'debug-logs') $sid } else { '' }
+            $legacyLog = if ($sessionDir) { Join-Path $sessionDir 'main.jsonl' } else { '' }
+            $nativeCollector = '.github/scripts/copilot_session_events.py'
+            $nativeDatabase = Join-Path $nativeStore "$sid.sqlite3"
+            $hasLegacyLog = $legacyLog -and (Test-Path $legacyLog)
 
-            $block = & $python $collector @collectorArgs 2>$null
-            if ($LASTEXITCODE -eq 0 -and $block) {
-                # Appending twice would produce a duplicate YAML key; first
-                # write wins. The artifacts above have no such constraint --
-                # they accumulate and dedup, which is why the collector runs
-                # on every finalising call and not only the first.
-                if ((Select-String -Path $logPath -Pattern '^cost:' -Quiet) -ne $true) {
-                    Add-Content -Path $logPath -Value ''
-                    Add-Content -Path $logPath -Value $block
-                    $costNote = ' + cost block appended'
-                } else {
-                    $costNote = ' + cost artifacts updated'
+            if ((Test-Path $eventsFile) -or (Test-Path $nativeDatabase) -or -not $hasLegacyLog) {
+                if (Test-Path $nativeCollector) {
+                    $reportArgs = @('--session-id', $sid, '--store', $nativeStore, '--report')
+                    $block = & $python $nativeCollector @reportArgs 2>$null
+                    if ($LASTEXITCODE -eq 0 -and $block) {
+                        if ((Select-String -Path $logPath -Pattern '^copilot_usage:' -Quiet) -ne $true) {
+                            Add-Content -Path $logPath -Value ''
+                            Add-Content -Path $logPath -Value $block
+                            $costNote = ' + Copilot usage block appended'
+                        } else {
+                            $costNote = ' + Copilot usage already recorded'
+                        }
+                    }
+                }
+            } elseif (Test-Path '.github/scripts/collect-session-cost.py') {
+                # Legacy debug-log reader remains for sessions that actually provide that source.
+                $collector = '.github/scripts/collect-session-cost.py'
+                $collectorArgs = @('--session-dir', $sessionDir)
+                $base = if ($BASE_BRANCH) { $BASE_BRANCH } else { 'dev' }
+                $stamps = & git log --format=%ct "$base..HEAD" 2>$null
+                if ($stamps) {
+                    $oldest = @($stamps)[-1]
+                    $collectorArgs += @('--workflow-start', ([string]([int64]$oldest * 1000)))
+                }
+                $collectorArgs += @('--facts-out', (Join-Path $costDir "$workflowId.facts.ndjson"))
+                $collectorArgs += @('--entities-out', (Join-Path $costDir "$workflowId.entities.ndjson"))
+                $collectorArgs += @('--store', (Join-Path $costDir 'sessions'))
+
+                $block = & $python $collector @collectorArgs 2>$null
+                if ($LASTEXITCODE -eq 0 -and $block) {
+                    if ((Select-String -Path $logPath -Pattern '^cost:' -Quiet) -ne $true) {
+                        Add-Content -Path $logPath -Value ''
+                        Add-Content -Path $logPath -Value $block
+                        $costNote = ' + cost block appended'
+                    } else {
+                        $costNote = ' + cost artifacts updated'
+                    }
                 }
             }
         }
