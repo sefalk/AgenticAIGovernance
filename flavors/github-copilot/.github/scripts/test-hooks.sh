@@ -683,11 +683,11 @@ if [ -f "$HOOK_DIR/cost-snapshot.sh" ]; then
         '{"ts":1785760264230,"type":"llm_request","spanId":"r1","parentSpanId":"s0","status":"ok","attrs":{"model":"claude-opus-5","debugName":"panel/editAgent","inputTokens":1000,"cachedTokens":400,"outputTokens":50,"copilotUsageNanoAiu":1500000000}}' \
         > "$cs_chat/debug-logs/$cs_sid/main.jsonl"
     cp "$HOOK_DIR/cost-snapshot.sh" "$HOOK_DIR/cost-snapshot.py" "$HOOK_DIR/_common.sh" "$cs_dir/repo/.github/hooks/scripts/"
-    cp "$GITHUB_DIR/scripts/collect-session-cost.py" "$cs_dir/repo/.github/scripts/"
+    cp "$GITHUB_DIR/scripts/collect-session-cost.py" "$GITHUB_DIR/scripts/copilot_session_events.py" "$cs_dir/repo/.github/scripts/"
     # The core is Python: under Git Bash it needs the Windows spelling of the path.
     cs_chat_native=$(if command -v cygpath >/dev/null 2>&1; then cygpath -m "$cs_chat"; else printf '%s' "$cs_chat"; fi)
     cs_run() {
-        ( cd "$cs_dir/repo" && printf '%s' "$1" | AF_COST_SNAPSHOT_SYNC=1 bash .github/hooks/scripts/cost-snapshot.sh )
+        ( cd "$cs_dir/repo" && printf '%s' "$1" | AF_COST_SNAPSHOT_SYNC=1 AF_SESSION_EVENTS_ROOT="$cs_chat_native" bash .github/hooks/scripts/cost-snapshot.sh )
     }
     cs_state="$cs_dir/repo/.github/logs/cost/sessions/$cs_sid.state.json"
 
@@ -719,15 +719,19 @@ if [ -f "$HOOK_DIR/turn-receipt.sh" ]; then
         '{"ts":1785760264230,"type":"hook","name":"SubagentStop","status":"ok","attrs":{"command":"bash .github/hooks/scripts/implementer-stop.sh","output":"{\"systemMessage\":\"implementer:Stop -- Green gate NOT RUN (no pytest)\"}"}}' \
         > "$tr_chat/debug-logs/$tr_sid/runSubagent-implementer-toolu_X.jsonl"
     cp "$HOOK_DIR/turn-receipt.sh" "$HOOK_DIR/turn-receipt.py" "$HOOK_DIR/_agentlog.py" "$HOOK_DIR/_common.sh" "$tr_dir/repo/.github/hooks/scripts/"
-    cp "$GITHUB_DIR/scripts/gate-health.py" "$tr_dir/repo/.github/scripts/"
+    cp "$GITHUB_DIR/scripts/gate-health.py" "$GITHUB_DIR/scripts/copilot_session_events.py" "$tr_dir/repo/.github/scripts/"
     tr_chat_native=$(if command -v cygpath >/dev/null 2>&1; then cygpath -m "$tr_chat"; else printf '%s' "$tr_chat"; fi)
     tr_run() {
-        ( cd "$tr_dir/repo" && printf '%s' "$1" | bash .github/hooks/scripts/turn-receipt.sh )
+        ( cd "$tr_dir/repo" && printf '%s' "$1" | AF_SESSION_DIR= AF_SESSION_EVENTS_ROOT="$tr_chat_native" bash .github/hooks/scripts/turn-receipt.sh )
     }
     tr_out=$(tr_run '{"hook_event_name":"Stop","session_id":"'"$tr_sid"'","timestamp":"2026-08-03T12:00:00.000Z","transcript_path":"'"$tr_chat_native/transcripts/$tr_sid.jsonl"'"}')
     assert_contains "turn-receipt lifts a subagent's NOT RUN gate to the top level" "$tr_out" 'implementer-stop NOT RUN' "got: $tr_out"
-    tr_out=$(tr_run '{"hook_event_name":"Stop"}')
-    assert_true "turn-receipt without session information stays silent" "$([ "$tr_out" = '{}' ] && echo 1 || echo 0)" "got: $tr_out"
+    tr_rc=0
+    tr_out=$(tr_run '{"hook_event_name":"Stop"}') || tr_rc=$?
+    tr_message=$(printf '%s' "$tr_out" | "$af_py" -c 'import json, sys; print(json.load(sys.stdin).get("systemMessage", ""))' 2>/dev/null) || tr_rc=1
+    assert_true "turn-receipt without session information returns valid JSON" "$([ "$tr_rc" -eq 0 ] && echo 1 || echo 0)" "got: $tr_out (exit $tr_rc)"
+    assert_contains "turn-receipt without session information reports unavailable" "$tr_message" \
+        "Copilot turn receipt unavailable: session id is missing; no PASS inferred" "got: $tr_out"
     rm -rf "$tr_dir"
 else
     assert_true "turn-receipt.sh ships" 0 "hooks/scripts/turn-receipt.sh is missing"

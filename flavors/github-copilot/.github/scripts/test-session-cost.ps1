@@ -216,6 +216,69 @@ function Invoke-Collector([string[]]$CollectorArgs) {
     return @{ Code = $LASTEXITCODE; Output = $out }
 }
 
+$copilotEvents = Join-Path $scriptDir 'copilot_session_events.py'
+
+function New-CopilotEvent {
+    param([string]$Type, [long]$Ts, [object]$Data, [string]$AgentId = '')
+    $event = [ordered]@{
+        type = $Type
+        id = [guid]::NewGuid().ToString()
+        timestamp = [DateTimeOffset]::FromUnixTimeMilliseconds($Ts).UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
+        data = $Data
+    }
+    if ($AgentId) { $event.agentId = $AgentId }
+    return ($event | ConvertTo-Json -Compress -Depth 12)
+}
+function New-CopilotUsage {
+    param(
+        [string]$UsageId, [long]$NanoAiu, [long]$Ts,
+        [string]$AgentId = '', [string]$SourceSessionId = '', [string]$Status = 'complete'
+    )
+    $accounting = [ordered]@{ sourceSessionId = $SourceSessionId }
+    if ($UsageId) { $accounting.usageId = $UsageId }
+    $usage = [ordered]@{
+        model = 'model-fixture'
+        inputTokens = 12
+        outputTokens = 3
+        cacheReadTokens = 2
+        cacheWriteTokens = 1
+        aiCreditsStatus = $Status
+        accounting = $accounting
+    }
+    if ($Status -eq 'complete') { $usage.copilotUsage = @{ totalNanoAiu = $NanoAiu } }
+    return New-CopilotEvent 'session.usage_record' $Ts @{ usage = $usage } $AgentId
+}
+function New-CopilotFixture {
+    param([string]$SessionId, [string[]]$Lines)
+    $base = Join-Path ([IO.Path]::GetTempPath()) ("copilot-events-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    $dir = Join-Path $base $SessionId
+    New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    [IO.File]::WriteAllText((Join-Path $dir 'events.jsonl'), (($Lines -join "`n") + "`n"))
+    return $dir
+}
+function Invoke-CopilotSnapshot([string]$Dir, [string]$Store) {
+    $args = @(
+        '--events-file', (Join-Path $Dir 'events.jsonl'),
+        '--session-id', (Split-Path -Leaf $Dir),
+        '--store', $Store,
+        '--snapshot'
+    )
+    $out = & $python $copilotEvents @args 2>&1 | Out-String
+    return @{ Code = $LASTEXITCODE; Output = $out }
+}
+function Invoke-CopilotReceipt([string]$Store, [string]$SessionId, [string]$Timestamp) {
+    $probe = @'
+import importlib.util, json, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("copilot_events", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+print(json.dumps(module.receipt(Path(sys.argv[2]), sys.argv[3], sys.argv[4])))
+'@
+    $out = $probe | & $python - $copilotEvents $Store $SessionId $Timestamp 2>&1 | Out-String
+    return @{ Code = $LASTEXITCODE; Output = $out }
+}
+
 $results  = [ordered]@{}
 $fixtures = @()
 
@@ -1346,6 +1409,206 @@ print(json.dumps(getattr(mod, "REPORT_FIELD_KINDS", {})))
     $r = Invoke-Collector @('--session-dir', $dir)
     $results['X_full_has_no_surviving'] = ($r.Output -match '(?m)^\s*coverage:\s*full\s*$' -and
                                            $r.Output -notmatch 'surviving:')
+
+    # --- Copilot session event store (#587) --------------------------------
+    $copilotSid = '58700000-0000-4000-8000-000000000587'
+    $copilotAgent = 'agent-587-fixture'
+    $copilotLines = @(
+        (New-CopilotEvent 'session.start' ($T0 - 3000) @{ sessionId = $copilotSid }),
+        (New-CopilotEvent 'user.message' ($T0 - 2000) @{ content = 'SUPERSECRET-PROMPT-587' }),
+        (New-CopilotEvent 'subagent.started' ($T0 - 1500) @{ agentName = 'implementer'; agentType = 'implementer'; toolCallId = 'tool-fixture' } $copilotAgent),
+        (New-CopilotUsage 'usage-main' 100 ($T0 - 1000) '' $copilotSid),
+        (New-CopilotUsage 'usage-child' 200 ($T0 - 900) $copilotAgent 'child-session-ref'),
+        # A duplicate usageId and a cumulative shutdown snapshot must not be summed.
+        (New-CopilotUsage 'usage-child' 200 ($T0 - 800) $copilotAgent 'child-session-ref'),
+        (New-CopilotEvent 'hook.end' ($T0 - 750) @{ hookInvocationId = 'private-hook'; hookType = 'agentStop'; success = $true
+            output = @{ hookSpecificOutput = @{ decision = 'block'; reason = 'SUPERSECRET-HOOK-587' } } }),
+        (New-CopilotEvent 'session.shutdown' ($T0 - 700) @{ totalNanoAiu = 99999 })
+    )
+    $dir = New-CopilotFixture $copilotSid $copilotLines
+    $fixtures += $dir
+    $store = Join-Path (Split-Path $dir) 'store'
+    $r = Invoke-CopilotSnapshot $dir $store
+    $copilotReport = $null
+    try { $copilotReport = $r.Output | ConvertFrom-Json } catch {}
+    $results['C587_exact_session_and_usage_id_dedup'] = ($r.Code -eq 0 -and
+        $copilotReport.available -eq $true -and $copilotReport.usage_records -eq 2 -and
+        $copilotReport.duplicate_usage_ids -eq 1 -and $copilotReport.nano_aiu_total -eq 300)
+    $results['C587_subagent_attribution_uses_agent_id'] = ($null -ne $copilotReport.by_agent.implementer -and
+        $copilotReport.by_agent.implementer.nano_aiu_lower_bound -eq 200 -and
+        $copilotReport.by_agent.main.nano_aiu_lower_bound -eq 100)
+    $results['C587_cost_unit_is_not_converted'] = ($copilotReport.unit -eq 'nano-AIU' -and
+        $null -eq $copilotReport.PSObject.Properties['credits'] -and
+        $null -eq $copilotReport.PSObject.Properties['currency'])
+    $reportArgs = @('--session-id', $copilotSid, '--store', $store, '--report')
+    $workflowReport = & $python $copilotEvents @reportArgs 2>&1 | Out-String
+    $workflowBlock = $null
+    if ($workflowReport -match '(?s)^copilot_usage:\s*(\{.*\})\s*$') {
+        try { $workflowBlock = $Matches[1] | ConvertFrom-Json } catch {}
+    }
+    $results['C587_workflow_report_is_sanitized_and_explicit'] = (
+        $LASTEXITCODE -eq 0 -and $null -ne $workflowBlock -and
+        $workflowBlock.unit -eq 'nano-AIU' -and $workflowBlock.retention -eq 'unknown' -and
+        $workflowBlock.otel -eq 'unknown' -and $workflowBlock.session_hash -ne $copilotSid -and
+        $workflowReport -notmatch 'SUPERSECRET|child-session-ref|private-hook'
+    )
+    $storeFiles = @(Get-ChildItem $store -File)
+    $storeText = ($storeFiles | ForEach-Object { [IO.File]::ReadAllText($_.FullName) }) -join "`n"
+    $results['C587_store_never_persists_prompt_or_hook_text'] = ($storeFiles.Count -gt 0 -and
+        $storeText -notmatch 'SUPERSECRET-PROMPT-587' -and $storeText -notmatch 'SUPERSECRET-HOOK-587')
+
+    # Missing usage identity or incomplete billing cannot be converted to zero/full.
+    $incomplete = @(
+        (New-CopilotEvent 'session.start' ($T0 - 3000) @{ sessionId = $copilotSid }),
+        (New-CopilotUsage 'usage-known' 100 ($T0 - 1000) '' $copilotSid),
+        (New-CopilotUsage '' 500 ($T0 - 900) '' $copilotSid),
+        (New-CopilotUsage 'usage-incomplete' 0 ($T0 - 800) '' $copilotSid 'incomplete')
+    )
+    $dir = New-CopilotFixture $copilotSid $incomplete
+    $fixtures += $dir
+    $store = Join-Path (Split-Path $dir) 'store'
+    $r = Invoke-CopilotSnapshot $dir $store
+    $copilotReport = $null
+    try { $copilotReport = $r.Output | ConvertFrom-Json } catch {}
+    $results['C587_missing_or_incomplete_usage_withholds_total'] = (
+        $null -ne $copilotReport -and $copilotReport.coverage -eq 'partial' -and
+        $null -eq $copilotReport.nano_aiu_total -and $copilotReport.nano_aiu_lower_bound -eq 100)
+
+    $conflicting = @(
+        (New-CopilotEvent 'session.start' ($T0 - 3000) @{ sessionId = $copilotSid }),
+        (New-CopilotUsage 'usage-conflict' 100 ($T0 - 1000) '' $copilotSid),
+        (New-CopilotUsage 'usage-conflict' 200 ($T0 - 900) '' $copilotSid)
+    )
+    $dir = New-CopilotFixture $copilotSid $conflicting
+    $fixtures += $dir
+    $store = Join-Path (Split-Path $dir) 'store'
+    $r = Invoke-CopilotSnapshot $dir $store
+    $copilotReport = $r.Output | ConvertFrom-Json
+    $results['C587_conflicting_usage_id_withholds_total'] = (
+        $r.Code -eq 0 -and $copilotReport.coverage -eq 'partial' -and
+        $copilotReport.usage_records -eq 1 -and $copilotReport.duplicate_usage_ids -eq 1 -and
+        $copilotReport.conflicting_usage_ids -eq 1 -and $null -eq $copilotReport.nano_aiu_total -and
+        $copilotReport.nano_aiu_lower_bound -eq 100)
+
+    $dir = New-CopilotFixture $copilotSid @(
+        (New-CopilotEvent 'session.start' ($T0 - 3000) @{ sessionId = $copilotSid }),
+        (New-CopilotUsage 'usage-before-tail' 100 ($T0 - 1000) '' $copilotSid)
+    )
+    $fixtures += $dir
+    $store = Join-Path (Split-Path $dir) 'store'
+    $eventsPath = Join-Path $dir 'events.jsonl'
+    [IO.File]::AppendAllText($eventsPath, (New-CopilotUsage 'usage-tail' 200 ($T0 - 900) '' $copilotSid))
+    $pending = Invoke-CopilotSnapshot $dir $store
+    $pendingReport = $pending.Output | ConvertFrom-Json
+    [IO.File]::AppendAllText($eventsPath, "`n")
+    $completed = Invoke-CopilotSnapshot $dir $store
+    $completedReport = $completed.Output | ConvertFrom-Json
+    $repeat = Invoke-CopilotSnapshot $dir $store
+    $results['C587_pending_tail_is_deferred_and_completed_once'] = (
+        $pending.Code -eq 0 -and $completed.Code -eq 0 -and $repeat.Code -eq 0 -and
+        $pendingReport.coverage -eq 'partial' -and $pendingReport.usage_records -eq 1 -and
+        $null -eq $pendingReport.nano_aiu_total -and $pendingReport.nano_aiu_lower_bound -eq 100 -and
+        $completedReport.coverage -eq 'full' -and $completedReport.usage_records -eq 2 -and
+        $completedReport.nano_aiu_total -eq 300 -and $repeat.Output -eq $completed.Output)
+
+    # A file whose session.start belongs to another id is not this session's evidence.
+    $foreign = @(
+        (New-CopilotEvent 'session.start' ($T0 - 3000) @{ sessionId = 'foreign-session' }),
+        (New-CopilotUsage 'foreign-usage' 900 ($T0 - 1000) '' 'foreign-session')
+    )
+    $dir = New-CopilotFixture $copilotSid $foreign
+    $fixtures += $dir
+    $store = Join-Path (Split-Path $dir) 'store'
+    $r = Invoke-CopilotSnapshot $dir $store
+    $copilotReport = $null
+    try { $copilotReport = $r.Output | ConvertFrom-Json } catch {}
+    $results['C587_foreign_session_is_not_attributed'] = ($null -ne $copilotReport -and
+        $copilotReport.available -eq $false -and $copilotReport.reason -eq 'foreign_session')
+
+    # A truncated head is a lower bound, and success without an explicit verdict is not PASS.
+    $headMissing = @(
+        (New-CopilotUsage 'usage-survivor' 400 ($T0 - 1000) '' $copilotSid)
+    )
+    $dir = New-CopilotFixture $copilotSid $headMissing
+    $fixtures += $dir
+    $store = Join-Path (Split-Path $dir) 'store'
+    $r = Invoke-CopilotSnapshot $dir $store
+    $copilotReport = $null
+    try { $copilotReport = $r.Output | ConvertFrom-Json } catch {}
+    $results['C587_truncated_head_is_not_complete'] = ($null -ne $copilotReport -and
+        $copilotReport.coverage -eq 'truncated' -and $null -eq $copilotReport.nano_aiu_total -and
+        $copilotReport.nano_aiu_lower_bound -eq 400)
+
+    $receiptLines = @(
+        (New-CopilotEvent 'session.start' ($T0 - 4000) @{ sessionId = $copilotSid }),
+        (New-CopilotEvent 'user.message' ($T0 - 3000) @{ content = 'older-turn' }),
+        (New-CopilotEvent 'hook.start' ($T0 - 2600) @{ hookInvocationId = 'old'; hookType = 'preToolUse'
+            input = @{ sessionId = $copilotSid; timestamp = ($T0 - 2600) } }),
+        (New-CopilotEvent 'hook.end' ($T0 - 2500) @{ hookInvocationId = 'old'; hookType = 'preToolUse'; success = $true
+            output = @{ decision = 'deny' } }),
+        (New-CopilotEvent 'hook.start' ($T0 - 2000) @{ hookInvocationId = 'old-stop'; hookType = 'agentStop'
+            input = @{ sessionId = $copilotSid; timestamp = ($T0 - 2000) } }),
+        (New-CopilotEvent 'user.message' ($T0 - 1000) @{ content = 'current-turn' }),
+        (New-CopilotEvent 'hook.start' ($T0 - 600) @{ hookInvocationId = 'current'; hookType = 'preToolUse'
+            input = @{ sessionId = $copilotSid; timestamp = ($T0 - 600) } }),
+        (New-CopilotEvent 'hook.end' ($T0 - 500) @{ hookInvocationId = 'current'; hookType = 'preToolUse'; success = $true
+            output = @{ hookSpecificOutput = @{ permissionDecision = 'deny' } } }),
+        (New-CopilotEvent 'hook.start' $T0 @{ hookInvocationId = 'current-stop'; hookType = 'agentStop'
+            input = @{ sessionId = $copilotSid; timestamp = $T0 } }),
+        (New-CopilotEvent 'hook.end' $T0 @{ hookInvocationId = 'current-stop'; hookType = 'agentStop'; success = $true; output = @{} })
+    )
+    $dir = New-CopilotFixture $copilotSid $receiptLines
+    $fixtures += $dir
+    $store = Join-Path (Split-Path $dir) 'store'
+    $null = Invoke-CopilotSnapshot $dir $store
+    $receiptResult = Invoke-CopilotReceipt $store $copilotSid `
+        ([DateTimeOffset]::FromUnixTimeMilliseconds($T0).UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss.fffZ'))
+    $receipt = $receiptResult.Output
+    $results['C587_receipt_is_turn_scoped_and_explicit'] = ($receiptResult.Code -eq 0 -and
+        $receipt -match 'preToolUse permissionDecision deny' -and $receipt -notmatch 'x2' -and $receipt -notmatch 'PASS')
+    if (-not $results['C587_receipt_is_turn_scoped_and_explicit']) {
+        Write-Host "  (receipt exit=$LASTEXITCODE output=$($receipt.Trim()))"
+    }
+
+    $missingBoundaryLines = @(
+        (New-CopilotEvent 'session.start' ($T0 - 3000) @{ sessionId = $copilotSid }),
+        (New-CopilotEvent 'hook.start' ($T0 - 2600) @{ hookInvocationId = 'old'; hookType = 'preToolUse'
+            input = @{ sessionId = $copilotSid; timestamp = ($T0 - 2600) } }),
+        (New-CopilotEvent 'hook.end' ($T0 - 2500) @{ hookInvocationId = 'old'; hookType = 'preToolUse'; success = $true
+            output = @{ hookSpecificOutput = @{ permissionDecision = 'deny' } } }),
+        (New-CopilotEvent 'hook.start' $T0 @{ hookInvocationId = 'stop'; hookType = 'agentStop'
+            input = @{ sessionId = $copilotSid; timestamp = $T0 } }),
+        (New-CopilotEvent 'hook.end' $T0 @{ hookInvocationId = 'stop'; hookType = 'agentStop'; success = $true; output = @{} })
+    )
+    $dir = New-CopilotFixture $copilotSid $missingBoundaryLines
+    $fixtures += $dir
+    $store = Join-Path (Split-Path $dir) 'store'
+    $null = Invoke-CopilotSnapshot $dir $store
+    $receiptResult = Invoke-CopilotReceipt $store $copilotSid `
+        ([DateTimeOffset]::FromUnixTimeMilliseconds($T0).UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss.fffZ'))
+    $results['C587_missing_turn_boundary_does_not_replay_verdict'] = (
+        $receiptResult.Code -eq 0 -and $receiptResult.Output -match 'unavailable' -and
+        $receiptResult.Output -notmatch 'permissionDecision deny')
+
+    $emptyReceiptLines = @(
+        (New-CopilotEvent 'session.start' ($T0 - 3000) @{ sessionId = $copilotSid }),
+        (New-CopilotEvent 'user.message' ($T0 - 1000) @{ content = 'current-turn' }),
+        (New-CopilotEvent 'hook.start' $T0 @{ hookInvocationId = 'stop'; hookType = 'agentStop'
+            input = @{ sessionId = $copilotSid; timestamp = $T0 } }),
+        (New-CopilotEvent 'hook.end' $T0 @{ hookInvocationId = 'stop'; hookType = 'agentStop'; success = $true; output = @{} })
+    )
+    $dir = New-CopilotFixture $copilotSid $emptyReceiptLines
+    $fixtures += $dir
+    $store = Join-Path (Split-Path $dir) 'store'
+    $null = Invoke-CopilotSnapshot $dir $store
+    $receiptResult = Invoke-CopilotReceipt $store $copilotSid `
+        ([DateTimeOffset]::FromUnixTimeMilliseconds($T0).UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss.fffZ'))
+    $receipt = $receiptResult.Output
+    $results['C587_success_without_verdict_is_unavailable'] = ($receiptResult.Code -eq 0 -and
+        $receipt -match 'unavailable' -and $receipt -match 'hook success is not a PASS')
+    if (-not $results['C587_success_without_verdict_is_unavailable']) {
+        Write-Host "  (receipt exit=$LASTEXITCODE output=$($receipt.Trim()))"
+    }
 }
 finally {
     foreach ($f in $fixtures) {

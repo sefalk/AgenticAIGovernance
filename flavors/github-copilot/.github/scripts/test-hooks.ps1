@@ -4476,6 +4476,7 @@ $csJson = @{
 } | ConvertTo-Json -Compress
 $csCollector = @{
     '.github/scripts/collect-session-cost.py' = (Get-Content (Join-Path $githubDir 'scripts/collect-session-cost.py') -Raw)
+    '.github/scripts/copilot_session_events.py' = (Get-Content (Join-Path $githubDir 'scripts/copilot_session_events.py') -Raw)
     '.github/hooks/scripts/cost-snapshot.py'  = (Get-Content (Join-Path $scriptDir 'cost-snapshot.py') -Raw -ErrorAction SilentlyContinue)
 }
 
@@ -4538,21 +4539,35 @@ $trJson = @{
 } | ConvertTo-Json -Compress
 $trStubs = @{
     '.github/scripts/gate-health.py'         = (Get-Content (Join-Path $githubDir 'scripts/gate-health.py') -Raw)
+    '.github/scripts/copilot_session_events.py' = (Get-Content (Join-Path $githubDir 'scripts/copilot_session_events.py') -Raw)
     '.github/hooks/scripts/turn-receipt.py'  = (Get-Content (Join-Path $scriptDir 'turn-receipt.py') -Raw -ErrorAction SilentlyContinue)
     '.github/hooks/scripts/_agentlog.py'     = (Get-Content (Join-Path $scriptDir '_agentlog.py') -Raw)
 }
 $trShips = Test-Path (Join-Path $scriptDir 'turn-receipt.ps1')
 Assert-True "turn-receipt.ps1 ships" $trShips "hooks/scripts/turn-receipt.ps1 is missing"
 if ($trShips) {
+    $trSavedSessionDir = $env:AF_SESSION_DIR
+    $trSavedEventsRoot = $env:AF_SESSION_EVENTS_ROOT
+    $env:AF_SESSION_DIR = $null
+    $env:AF_SESSION_EVENTS_ROOT = $trChat
     try {
         $tr = Invoke-Hook -Script 'turn-receipt.ps1' -JsonInput $trJson -Branch 'agent/fixture' -StubFiles $trStubs
         Assert-Contains "turn-receipt lifts a subagent's NOT RUN gate to the top level" `
             $tr.Output 'implementer-stop NOT RUN' "got: $($tr.Output) (exit $($tr.ExitCode))"
+
+        $trMissing = Invoke-Hook -Script 'turn-receipt.ps1' -JsonInput '{"hook_event_name":"Stop"}'
+        $trMissingMessage = ''
+        if ($trMissing.ExitCode -eq 0 -and (Get-JsonStatementCount $trMissing.Output) -eq 1) {
+            $trMissingMessage = [string]($trMissing.Output | ConvertFrom-Json).systemMessage
+        }
+        Assert-Contains "turn-receipt without session information reports unavailable" `
+            $trMissingMessage 'Copilot turn receipt unavailable: session id is missing; no PASS inferred' `
+            "got: $($trMissing.Output) (exit $($trMissing.ExitCode))"
     } finally {
+        $env:AF_SESSION_DIR = $trSavedSessionDir
+        $env:AF_SESSION_EVENTS_ROOT = $trSavedEventsRoot
         Remove-Item $trBase -Recurse -Force -ErrorAction SilentlyContinue
     }
-    Assert-Silent "turn-receipt without session information stays silent" `
-        "turn-receipt.ps1" '{"hook_event_name":"Stop"}'
 }
 
 Write-Output ""
