@@ -93,7 +93,9 @@ def copilot_receipt(payload: dict, events_file: Path | None = None) -> dict[str,
     try:
         copilot_session_events.refresh(events_file, sid, store, max_tail_bytes=8 * 1024 * 1024)
     except (OSError, ValueError, sqlite3.Error):
-        return {"systemMessage": "Copilot turn receipt unavailable: session events could not be indexed; no PASS inferred."}
+        return {
+            "systemMessage": "Copilot turn receipt unavailable: session events could not be indexed; no PASS inferred."
+        }
     return copilot_session_events.receipt(store, sid, payload.get("timestamp"))
 
 

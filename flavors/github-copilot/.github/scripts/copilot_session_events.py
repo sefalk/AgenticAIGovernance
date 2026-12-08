@@ -79,8 +79,7 @@ def _meta(connection: sqlite3.Connection, key: str, default: str = "") -> str:
 
 def _set_meta(connection: sqlite3.Connection, key: str, value: object) -> None:
     connection.execute(
-        "INSERT INTO metadata(key, value) VALUES(?, ?) "
-        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        "INSERT INTO metadata(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         (key, str(value)),
     )
 
@@ -202,7 +201,9 @@ def _insert_event(
     if event_type == "session.usage_record":
         usage = data.get("usage")
         if not isinstance(usage, dict):
-            _set_meta(connection, "incomplete_usage_records", int(_meta(connection, "incomplete_usage_records", "0")) + 1)
+            _set_meta(
+                connection, "incomplete_usage_records", int(_meta(connection, "incomplete_usage_records", "0")) + 1
+            )
             return
         accounting = usage.get("accounting")
         accounting = accounting if isinstance(accounting, dict) else {}
@@ -219,7 +220,9 @@ def _insert_event(
         status = usage.get("aiCreditsStatus")
         status = status if isinstance(status, str) else ""
         if status != "complete" or nano_aiu is None:
-            _set_meta(connection, "incomplete_usage_records", int(_meta(connection, "incomplete_usage_records", "0")) + 1)
+            _set_meta(
+                connection, "incomplete_usage_records", int(_meta(connection, "incomplete_usage_records", "0")) + 1
+            )
 
         agent_id = event.get("agentId")
         agent_id = agent_id if isinstance(agent_id, str) and agent_id else None
@@ -236,9 +239,7 @@ def _insert_event(
         signature = hashlib.sha256(
             json.dumps(signature_value, sort_keys=True, separators=(",", ":")).encode("utf-8")
         ).hexdigest()
-        prior = connection.execute(
-            "SELECT signature FROM usage_records WHERE usage_id = ?", (usage_id,)
-        ).fetchone()
+        prior = connection.execute("SELECT signature FROM usage_records WHERE usage_id = ?", (usage_id,)).fetchone()
         if prior:
             _set_meta(connection, "duplicate_usage_ids", int(_meta(connection, "duplicate_usage_ids", "0")) + 1)
             if prior[0] != signature:
@@ -521,7 +522,9 @@ def summary(store: Path, session_id: str) -> dict[str, Any]:
             "missing_usage_ids": missing_ids,
             "incomplete_usage_records": incomplete,
             "conflicting_usage_ids": conflicts,
-            "nano_aiu_total": lower_bound if coverage == "full" and usage_count and known_amounts == usage_count else None,
+            "nano_aiu_total": lower_bound
+            if coverage == "full" and usage_count and known_amounts == usage_count
+            else None,
             "nano_aiu_lower_bound": lower_bound if known_amounts else None,
             "subagent_starts": int(connection.execute("SELECT COUNT(*) FROM subagents").fetchone()[0]),
             "hook_starts": sum(hook_counts.values()),
@@ -623,12 +626,17 @@ def main(argv: list[str] | None = None) -> int:
             print(render_report(summary(store, args.session_id)))
             return 0
     except (OSError, sqlite3.Error, ValueError) as error:
-        reason = str(error) if str(error) in {
-            "invalid_session_id",
-            "event_path_session_mismatch",
-            "session_events_missing",
-            "store_session_mismatch",
-        } else "event_store_unavailable"
+        reason = (
+            str(error)
+            if str(error)
+            in {
+                "invalid_session_id",
+                "event_path_session_mismatch",
+                "session_events_missing",
+                "store_session_mismatch",
+            }
+            else "event_store_unavailable"
+        )
         if args.snapshot:
             print(json.dumps({"available": False, "reason": reason}, separators=(",", ":")))
         else:

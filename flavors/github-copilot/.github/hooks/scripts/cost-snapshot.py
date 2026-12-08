@@ -88,7 +88,9 @@ def main() -> int:
             collector = scripts / "collect-session-cost.py"
             store = root / ".github" / "logs" / "cost" / "sessions"
             if target is not None and target.is_dir() and collector.is_file():
-                launch([sys.executable, str(collector), "--session-dir", str(target), "--store", str(store), "--snapshot"])
+                launch(
+                    [sys.executable, str(collector), "--session-dir", str(target), "--store", str(store), "--snapshot"]
+                )
     except (OSError, ValueError):
         # Advisory: a failed refresh is retried by the next Stop.
         pass
