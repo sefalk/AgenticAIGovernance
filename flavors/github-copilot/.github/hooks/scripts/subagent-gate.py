@@ -20,6 +20,8 @@ from _baseline import AGENT_ID
 from _native_adapter import _snake, translate
 
 ROLES = frozenset({"implementer", "test-writer", "refactorer", "documenter", "compliance-checker"})
+# Keep this at least 10 seconds below timeoutSec in subagent-gate.json.template.
+GATE_TIMEOUT_SECONDS = 290
 RETRY_NOTE = (
     " Your next final message replaces your previous result: restate your complete result, including the Gate Summary."
 )
@@ -172,7 +174,7 @@ def _run_gate(payload: dict[str, Any], gate: Path, shell: str) -> dict[str, Any]
         command,
         input=json.dumps(payload).encode(),
         capture_output=True,
-        timeout=290,
+        timeout=GATE_TIMEOUT_SECONDS,
         check=False,
     )
     if done.stderr:
