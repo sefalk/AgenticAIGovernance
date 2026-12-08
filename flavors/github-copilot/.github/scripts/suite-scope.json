@@ -228,6 +228,8 @@
     ],
     "test-session-cost.ps1": [
       ".github/scripts/collect-session-cost.py",
+      ".github/scripts/copilot_session_events.py",
+      ".github/hooks/scripts/cost-snapshot.py",
       ".github/instructions/**"
     ],
     "test-gate-health.ps1": [
@@ -256,6 +258,7 @@
       ".github/agents/**"
     ],
     "test-turn-receipt.ps1": [
+      ".github/scripts/copilot_session_events.py",
       ".github/hooks/scripts/turn-receipt.py",
       ".github/hooks/scripts/turn-receipt.ps1",
       ".github/hooks/scripts/turn-receipt.sh",

@@ -1,0 +1,648 @@
+#!/usr/bin/env python3
+"""Read exact-session Copilot Agent Host events without persisting conversation text."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import sys
+from pathlib import Path
+from typing import Any
+
+SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+SAFE_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
+SCHEMA_VERSION = 1
+UNIT = "nano-AIU"
+DECISIONS = {
+    "decision": frozenset({"allow", "approve", "block", "continue", "deny", "ask"}),
+    "permissionDecision": frozenset({"allow", "deny", "ask"}),
+}
+
+
+def _session_id(payload: dict[str, Any]) -> str:
+    """Return the host session id from either observed hook-payload dialect."""
+    value = payload.get("session_id") or payload.get("sessionId")
+    return value if isinstance(value, str) and SESSION_ID.fullmatch(value) else ""
+
+
+def session_events_path(payload: dict[str, Any]) -> Path | None:
+    """Resolve the event file by exact session id, never by file recency."""
+    session_id = _session_id(payload)
+    if not session_id:
+        return None
+
+    transcript = payload.get("transcript_path") or payload.get("transcriptPath")
+    if isinstance(transcript, str) and transcript:
+        candidate = Path(transcript)
+        if candidate.name == "events.jsonl" and candidate.parent.name == session_id:
+            return candidate
+
+    root = os.environ.get("AF_SESSION_EVENTS_ROOT")
+    state_root = Path(root) if root else Path.home() / ".copilot" / "session-state"
+    return state_root / session_id / "events.jsonl"
+
+
+def _event_key(event: dict[str, Any], raw: bytes) -> str:
+    value = event.get("id")
+    return value if isinstance(value, str) and value else hashlib.sha256(raw).hexdigest()
+
+
+def _safe_label(value: object, fallback: str = "unknown") -> str:
+    if isinstance(value, str) and SAFE_LABEL.fullmatch(value):
+        return value
+    return fallback
+
+
+def _timestamp_ms(value: object) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        from datetime import datetime
+
+        return int(datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp() * 1000)
+    except ValueError:
+        return None
+
+
+def _meta(connection: sqlite3.Connection, key: str, default: str = "") -> str:
+    row = connection.execute("SELECT value FROM metadata WHERE key = ?", (key,)).fetchone()
+    return str(row[0]) if row else default
+
+
+def _set_meta(connection: sqlite3.Connection, key: str, value: object) -> None:
+    connection.execute(
+        "INSERT INTO metadata(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (key, str(value)),
+    )
+
+
+def _connect(store: Path, session_id: str) -> sqlite3.Connection:
+    store.mkdir(parents=True, exist_ok=True)
+    database = store / f"{session_id}.sqlite3"
+    connection = sqlite3.connect(database, timeout=5)
+    connection.execute("PRAGMA journal_mode = WAL")
+    connection.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS metadata (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS processed_events (
+            event_key TEXT PRIMARY KEY
+        );
+        CREATE TABLE IF NOT EXISTS usage_records (
+            usage_id TEXT PRIMARY KEY,
+            signature TEXT NOT NULL,
+            agent_id TEXT,
+            source_session_id TEXT,
+            model TEXT,
+            credit_status TEXT,
+            nano_aiu INTEGER,
+            event_timestamp TEXT
+        );
+        CREATE TABLE IF NOT EXISTS subagents (
+            agent_id TEXT PRIMARY KEY,
+            agent_name TEXT NOT NULL,
+            agent_type TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS user_messages (
+            event_key TEXT PRIMARY KEY,
+            timestamp_ms INTEGER
+        );
+        CREATE TABLE IF NOT EXISTS hook_events (
+            event_key TEXT PRIMARY KEY,
+            invocation_id TEXT,
+            phase TEXT NOT NULL,
+            hook_type TEXT NOT NULL,
+            timestamp_ms INTEGER,
+            session_match INTEGER NOT NULL,
+            success INTEGER,
+            output_present INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS hook_decisions (
+            event_key TEXT NOT NULL,
+            hook_type TEXT NOT NULL,
+            field TEXT NOT NULL,
+            outcome TEXT NOT NULL,
+            timestamp_ms INTEGER,
+            PRIMARY KEY(event_key, field, outcome)
+        );
+        """
+    )
+    existing_session = _meta(connection, "session_id")
+    if existing_session and existing_session != session_id:
+        connection.close()
+        raise ValueError("store_session_mismatch")
+    _set_meta(connection, "session_id", session_id)
+    connection.commit()
+    return connection
+
+
+def _decision_values(value: object) -> list[tuple[str, str]]:
+    found: list[tuple[str, str]] = []
+    if isinstance(value, dict):
+        for field, allowed in DECISIONS.items():
+            candidate = value.get(field)
+            if isinstance(candidate, str) and candidate.lower() in allowed:
+                found.append((field, candidate.lower()))
+        for nested in value.values():
+            found.extend(_decision_values(nested))
+    elif isinstance(value, list):
+        for nested in value:
+            found.extend(_decision_values(nested))
+    return found
+
+
+def _insert_event(
+    connection: sqlite3.Connection,
+    event: dict[str, Any],
+    raw: bytes,
+    session_id: str,
+    first_line: bool,
+) -> None:
+    key = _event_key(event, raw)
+    cursor = connection.execute("INSERT OR IGNORE INTO processed_events(event_key) VALUES(?)", (key,))
+    if cursor.rowcount == 0:
+        return
+
+    event_type = event.get("type")
+    data = event.get("data")
+    if not isinstance(data, dict):
+        return
+
+    if event_type == "session.start" and first_line:
+        matches = data.get("sessionId") == session_id
+        _set_meta(connection, "head_seen", int(matches))
+        if not matches:
+            _set_meta(connection, "foreign_session", 1)
+        return
+
+    if event_type == "subagent.started":
+        agent_id = event.get("agentId")
+        if isinstance(agent_id, str) and agent_id:
+            agent_name = _safe_label(data.get("agentName"))
+            agent_type = _safe_label(data.get("agentType"))
+            connection.execute(
+                "INSERT INTO subagents(agent_id, agent_name, agent_type) VALUES(?, ?, ?) "
+                "ON CONFLICT(agent_id) DO UPDATE SET "
+                "agent_name = excluded.agent_name, agent_type = excluded.agent_type",
+                (agent_id, agent_name, agent_type),
+            )
+        return
+
+    if event_type == "session.usage_record":
+        usage = data.get("usage")
+        if not isinstance(usage, dict):
+            _set_meta(
+                connection, "incomplete_usage_records", int(_meta(connection, "incomplete_usage_records", "0")) + 1
+            )
+            return
+        accounting = usage.get("accounting")
+        accounting = accounting if isinstance(accounting, dict) else {}
+        usage_id = accounting.get("usageId")
+        if not isinstance(usage_id, str) or not usage_id:
+            _set_meta(connection, "missing_usage_ids", int(_meta(connection, "missing_usage_ids", "0")) + 1)
+            return
+
+        copilot_usage = usage.get("copilotUsage")
+        copilot_usage = copilot_usage if isinstance(copilot_usage, dict) else {}
+        nano_aiu = copilot_usage.get("totalNanoAiu")
+        if isinstance(nano_aiu, bool) or not isinstance(nano_aiu, int) or nano_aiu < 0:
+            nano_aiu = None
+        status = usage.get("aiCreditsStatus")
+        status = status if isinstance(status, str) else ""
+        if status != "complete" or nano_aiu is None:
+            _set_meta(
+                connection, "incomplete_usage_records", int(_meta(connection, "incomplete_usage_records", "0")) + 1
+            )
+
+        agent_id = event.get("agentId")
+        agent_id = agent_id if isinstance(agent_id, str) and agent_id else None
+        source_session_id = accounting.get("sourceSessionId")
+        source_session_id = source_session_id if isinstance(source_session_id, str) else None
+        model = _safe_label(usage.get("model"))
+        signature_value = {
+            "agent_id": agent_id,
+            "credit_status": status,
+            "model": model,
+            "nano_aiu": nano_aiu,
+            "source_session_id": source_session_id,
+        }
+        signature = hashlib.sha256(
+            json.dumps(signature_value, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        prior = connection.execute("SELECT signature FROM usage_records WHERE usage_id = ?", (usage_id,)).fetchone()
+        if prior:
+            _set_meta(connection, "duplicate_usage_ids", int(_meta(connection, "duplicate_usage_ids", "0")) + 1)
+            if prior[0] != signature:
+                _set_meta(connection, "conflicting_usage_ids", int(_meta(connection, "conflicting_usage_ids", "0")) + 1)
+            return
+        connection.execute(
+            "INSERT INTO usage_records(usage_id, signature, agent_id, source_session_id, model, "
+            "credit_status, nano_aiu, event_timestamp) VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                usage_id,
+                signature,
+                agent_id,
+                source_session_id,
+                model,
+                status,
+                nano_aiu,
+                event.get("timestamp") if isinstance(event.get("timestamp"), str) else None,
+            ),
+        )
+        return
+
+    if event_type == "user.message":
+        connection.execute(
+            "INSERT OR IGNORE INTO user_messages(event_key, timestamp_ms) VALUES(?, ?)",
+            (key, _timestamp_ms(event.get("timestamp"))),
+        )
+        return
+
+    if event_type == "hook.start":
+        input_data = data.get("input")
+        input_data = input_data if isinstance(input_data, dict) else {}
+        invocation_id = data.get("hookInvocationId")
+        invocation_id = invocation_id if isinstance(invocation_id, str) else None
+        hook_type = _safe_label(data.get("hookType"))
+        timestamp_ms = _timestamp_ms(input_data.get("timestamp")) or _timestamp_ms(event.get("timestamp"))
+        connection.execute(
+            "INSERT OR IGNORE INTO hook_events(event_key, invocation_id, phase, hook_type, timestamp_ms, "
+            "session_match, success, output_present) VALUES(?, ?, 'start', ?, ?, ?, NULL, 0)",
+            (key, invocation_id, hook_type, timestamp_ms, int(input_data.get("sessionId") == session_id)),
+        )
+        return
+
+    if event_type == "hook.end":
+        invocation_id = data.get("hookInvocationId")
+        invocation_id = invocation_id if isinstance(invocation_id, str) else None
+        hook_type = _safe_label(data.get("hookType"))
+        output = data.get("output")
+        output_present = int(isinstance(output, (dict, list)) and bool(output))
+        connection.execute(
+            "INSERT OR IGNORE INTO hook_events(event_key, invocation_id, phase, hook_type, timestamp_ms, "
+            "session_match, success, output_present) VALUES(?, ?, 'end', ?, ?, 0, ?, ?)",
+            (
+                key,
+                invocation_id,
+                hook_type,
+                _timestamp_ms(event.get("timestamp")),
+                int(data.get("success") is True),
+                output_present,
+            ),
+        )
+        if output_present:
+            for field, outcome in set(_decision_values(output)):
+                connection.execute(
+                    "INSERT OR IGNORE INTO hook_decisions(event_key, hook_type, field, outcome, timestamp_ms) "
+                    "VALUES(?, ?, ?, ?, ?)",
+                    (key, hook_type, field, outcome, _timestamp_ms(event.get("timestamp"))),
+                )
+
+
+def refresh(
+    events_file: Path,
+    session_id: str,
+    store: Path,
+    max_tail_bytes: int | None = None,
+) -> dict[str, Any]:
+    """Incrementally read one exact session file and return its sanitized summary."""
+    if not SESSION_ID.fullmatch(session_id):
+        raise ValueError("invalid_session_id")
+    if events_file.name != "events.jsonl" or events_file.parent.name != session_id:
+        raise ValueError("event_path_session_mismatch")
+    if not events_file.is_file():
+        raise FileNotFoundError("session_events_missing")
+
+    size = events_file.stat().st_size
+    with events_file.open("rb") as source:
+        first_line = source.readline()
+    first_hash = hashlib.sha256(first_line).hexdigest() if first_line.endswith(b"\n") else ""
+
+    connection = _connect(store, session_id)
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        offset = int(_meta(connection, "offset", "0"))
+        gap = int(_meta(connection, "history_gap", "0"))
+        previous_first_hash = _meta(connection, "first_line_hash")
+        previous_last_hash = _meta(connection, "last_line_hash")
+        previous_last_length = int(_meta(connection, "last_line_length", "0"))
+
+        if offset > size:
+            gap = 1
+            offset = 0
+        elif offset and previous_last_hash and previous_last_length:
+            with events_file.open("rb") as source:
+                source.seek(max(0, offset - previous_last_length))
+                anchor = source.read(previous_last_length)
+            if hashlib.sha256(anchor).hexdigest() != previous_last_hash:
+                gap = 1
+                offset = 0
+
+        if previous_first_hash and first_hash and previous_first_hash != first_hash:
+            gap = 1
+            _set_meta(connection, "head_seen", 0)
+        if first_hash:
+            _set_meta(connection, "first_line_hash", first_hash)
+        _set_meta(connection, "history_gap", gap)
+
+        if max_tail_bytes is not None and size - offset > max_tail_bytes:
+            _set_meta(connection, "tail_pending", 1)
+            _set_meta(connection, "source_size", size)
+            connection.commit()
+            return summary(store, session_id)
+
+        tail_pending = 0
+        with events_file.open("rb") as source:
+            source.seek(offset)
+            first_record = offset == 0
+            while True:
+                raw = source.readline()
+                if not raw:
+                    break
+                if not raw.endswith(b"\n"):
+                    tail_pending = 1
+                    break
+                try:
+                    event = json.loads(raw.decode("utf-8-sig"))
+                except (UnicodeDecodeError, ValueError):
+                    _set_meta(connection, "parse_errors", int(_meta(connection, "parse_errors", "0")) + 1)
+                    if first_record:
+                        _set_meta(connection, "head_seen", 0)
+                    event = None
+                if isinstance(event, dict):
+                    _insert_event(connection, event, raw, session_id, first_record)
+                    if _meta(connection, "foreign_session") == "1":
+                        offset += len(raw)
+                        _set_meta(connection, "offset", offset)
+                        _set_meta(connection, "last_line_hash", hashlib.sha256(raw).hexdigest())
+                        _set_meta(connection, "last_line_length", len(raw))
+                        break
+                elif first_record:
+                    _set_meta(connection, "head_seen", 0)
+                offset += len(raw)
+                _set_meta(connection, "offset", offset)
+                _set_meta(connection, "last_line_hash", hashlib.sha256(raw).hexdigest())
+                _set_meta(connection, "last_line_length", len(raw))
+                first_record = False
+
+        _set_meta(connection, "tail_pending", tail_pending)
+        _set_meta(connection, "source_size", size)
+        connection.commit()
+    except (OSError, sqlite3.Error, ValueError):
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+    return summary(store, session_id)
+
+
+def _connection_for_read(store: Path, session_id: str) -> sqlite3.Connection | None:
+    database = store / f"{session_id}.sqlite3"
+    if not database.is_file():
+        return None
+    connection = sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True, timeout=3)
+    connection.row_factory = sqlite3.Row
+    return connection
+
+
+def summary(store: Path, session_id: str) -> dict[str, Any]:
+    """Return cost and telemetry facts without IDs, paths, or conversation text."""
+    if not SESSION_ID.fullmatch(session_id):
+        raise ValueError("invalid_session_id")
+    connection = _connection_for_read(store, session_id)
+    if connection is None:
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "source": "agent-host-events.jsonl",
+            "session_hash": hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:12],
+            "available": False,
+            "reason": "events_not_collected",
+            "coverage": "unavailable",
+            "unit": UNIT,
+            "retention": "unknown",
+            "otel": "unknown",
+            "by_agent": {},
+        }
+    try:
+        if _meta(connection, "foreign_session") == "1":
+            return {
+                "schema_version": SCHEMA_VERSION,
+                "source": "agent-host-events.jsonl",
+                "session_hash": hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:12],
+                "available": False,
+                "reason": "foreign_session",
+                "coverage": "unavailable",
+                "unit": UNIT,
+                "retention": "unknown",
+                "otel": "unknown",
+                "by_agent": {},
+            }
+
+        head_seen = _meta(connection, "head_seen", "-1") == "1"
+        history_gap = _meta(connection, "history_gap", "0") == "1"
+        tail_pending = _meta(connection, "tail_pending", "0") == "1"
+        parse_errors = int(_meta(connection, "parse_errors", "0"))
+        missing_ids = int(_meta(connection, "missing_usage_ids", "0"))
+        incomplete = int(_meta(connection, "incomplete_usage_records", "0"))
+        conflicts = int(_meta(connection, "conflicting_usage_ids", "0"))
+        if not head_seen:
+            coverage = "truncated" if int(_meta(connection, "offset", "0")) else "partial"
+        elif history_gap or tail_pending or parse_errors or missing_ids or incomplete or conflicts:
+            coverage = "partial"
+        else:
+            coverage = "full"
+
+        records = connection.execute(
+            "SELECT usage_id, agent_id, source_session_id, credit_status, nano_aiu "
+            "FROM usage_records ORDER BY event_timestamp, usage_id"
+        ).fetchall()
+        agent_rows: dict[str, dict[str, int]] = {}
+        known_amounts = 0
+        lower_bound = 0
+        for record in records:
+            amount = record["nano_aiu"]
+            if record["credit_status"] != "complete" or amount is None:
+                continue
+            known_amounts += 1
+            lower_bound += int(amount)
+            if record["agent_id"]:
+                agent = connection.execute(
+                    "SELECT agent_name FROM subagents WHERE agent_id = ?", (record["agent_id"],)
+                ).fetchone()
+                label = str(agent[0]) if agent else "unattributed"
+            elif record["source_session_id"] == session_id:
+                label = "main"
+            else:
+                label = "unattributed"
+            aggregate = agent_rows.setdefault(label, {"usage_records": 0, "nano_aiu_lower_bound": 0})
+            aggregate["usage_records"] += 1
+            aggregate["nano_aiu_lower_bound"] += int(amount)
+
+        if coverage == "truncated" and not records:
+            coverage = "truncated"
+        explicit_verdicts = int(connection.execute("SELECT COUNT(*) FROM hook_decisions").fetchone()[0])
+        hook_counts = {
+            str(row["hook_type"]): int(row["count"])
+            for row in connection.execute(
+                "SELECT hook_type, COUNT(*) AS count FROM hook_events "
+                "WHERE phase = 'start' AND session_match = 1 GROUP BY hook_type"
+            )
+        }
+        usage_count = len(records)
+        available = head_seen or usage_count > 0
+        reason = None
+        if not available:
+            reason = "session_start_missing"
+        elif coverage != "full":
+            reason = "source_incomplete"
+        elif usage_count == 0:
+            reason = "no_usage_records"
+
+        result: dict[str, Any] = {
+            "schema_version": SCHEMA_VERSION,
+            "source": "agent-host-events.jsonl",
+            "session_hash": hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:12],
+            "available": available,
+            "reason": reason,
+            "coverage": coverage,
+            "unit": UNIT,
+            "usage_records": usage_count,
+            "duplicate_usage_ids": int(_meta(connection, "duplicate_usage_ids", "0")),
+            "missing_usage_ids": missing_ids,
+            "incomplete_usage_records": incomplete,
+            "conflicting_usage_ids": conflicts,
+            "nano_aiu_total": lower_bound
+            if coverage == "full" and usage_count and known_amounts == usage_count
+            else None,
+            "nano_aiu_lower_bound": lower_bound if known_amounts else None,
+            "subagent_starts": int(connection.execute("SELECT COUNT(*) FROM subagents").fetchone()[0]),
+            "hook_starts": sum(hook_counts.values()),
+            "hook_types": hook_counts,
+            "explicit_gate_verdicts": explicit_verdicts,
+            "hook_success_is_pass": False,
+            "by_agent": agent_rows,
+            "retention": "unknown",
+            "otel": "unknown",
+        }
+        return result
+    finally:
+        connection.close()
+
+
+def receipt(store: Path, session_id: str, timestamp: object) -> dict[str, str]:
+    """Report only explicit current-turn decisions; never infer PASS from hook success."""
+    target = _timestamp_ms(timestamp)
+    if target is None:
+        return {"systemMessage": "Copilot turn receipt unavailable: current hook timestamp is unreadable."}
+    connection = _connection_for_read(store, session_id)
+    if connection is None:
+        return {"systemMessage": "Copilot turn receipt unavailable: session events have not been indexed."}
+    try:
+        current = connection.execute(
+            "SELECT invocation_id FROM hook_events WHERE phase = 'start' AND hook_type = 'agentStop' "
+            "AND session_match = 1 AND timestamp_ms BETWEEN ? AND ? "
+            "ORDER BY ABS(timestamp_ms - ?) LIMIT 1",
+            (target - 1000, target + 1000, target),
+        ).fetchone()
+        if current is None:
+            return {"systemMessage": "Copilot turn receipt unavailable: current agentStop is not session-bound."}
+
+        latest_user = connection.execute(
+            "SELECT MAX(timestamp_ms) FROM user_messages WHERE timestamp_ms < ?", (target,)
+        ).fetchone()
+        if not latest_user or latest_user[0] is None:
+            return {
+                "systemMessage": (
+                    "Copilot turn receipt unavailable: the current turn boundary is not present "
+                    "in the session event store."
+                )
+            }
+        since = int(latest_user[0])
+        rows = connection.execute(
+            "SELECT d.hook_type, d.field, d.outcome FROM hook_decisions d "
+            "JOIN hook_events e ON e.event_key = d.event_key "
+            "JOIN hook_events s ON s.invocation_id = e.invocation_id "
+            "WHERE e.phase = 'end' AND s.phase = 'start' AND s.session_match = 1 "
+            "AND e.timestamp_ms >= ? AND e.timestamp_ms < ? "
+            "ORDER BY e.timestamp_ms, d.hook_type, d.field, d.outcome",
+            (since, target),
+        ).fetchall()
+        if not rows:
+            return {
+                "systemMessage": (
+                    "Copilot turn receipt unavailable: no explicit gate verdict was recorded; "
+                    "hook success is not a PASS."
+                )
+            }
+
+        counts: dict[tuple[str, str, str], int] = {}
+        for row in rows:
+            key = (_safe_label(row["hook_type"]), str(row["field"]), str(row["outcome"]))
+            counts[key] = counts.get(key, 0) + 1
+        labels = []
+        for (hook_type, field, outcome), count in sorted(counts.items()):
+            suffix = f" x{count}" if count > 1 else ""
+            labels.append(f"{hook_type} {field} {outcome}{suffix}")
+        return {"systemMessage": "Copilot turn findings: " + "; ".join(labels)}
+    finally:
+        connection.close()
+
+
+def render_report(result: dict[str, Any]) -> str:
+    """Render a valid YAML top-level block using JSON's YAML-compatible flow map."""
+    return "copilot_usage: " + json.dumps(result, sort_keys=True, separators=(",", ":"))
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--snapshot", action="store_true", help="Incrementally ingest one session's events.")
+    mode.add_argument("--report", action="store_true", help="Print a sanitized YAML summary.")
+    parser.add_argument("--session-id", required=True)
+    parser.add_argument("--store", required=True)
+    parser.add_argument("--events-file")
+    args = parser.parse_args(argv)
+
+    store = Path(args.store)
+    try:
+        if args.snapshot:
+            if not args.events_file:
+                parser.error("--snapshot requires --events-file")
+            result = refresh(Path(args.events_file), args.session_id, store)
+            print(json.dumps(result, sort_keys=True, separators=(",", ":")))
+            return 0
+        if args.report:
+            print(render_report(summary(store, args.session_id)))
+            return 0
+    except (OSError, sqlite3.Error, ValueError) as error:
+        reason = (
+            str(error)
+            if str(error)
+            in {
+                "invalid_session_id",
+                "event_path_session_mismatch",
+                "session_events_missing",
+                "store_session_mismatch",
+            }
+            else "event_store_unavailable"
+        )
+        if args.snapshot:
+            print(json.dumps({"available": False, "reason": reason}, separators=(",", ":")))
+        else:
+            print(json.dumps({"systemMessage": f"Copilot telemetry unavailable: {reason}"}))
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
