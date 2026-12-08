@@ -234,12 +234,37 @@ try {
         $r = Invoke-Gate $work (New-StopPayload 'Implementer' 'Implementer') $d
         Add-Result "G26_${d}_case_variant_of_worker_is_not_silently_ignored" `
             ((Get-Prop $r.Json 'decision') -eq 'block' -and (Get-Prop $r.Json 'reason') -match 'exact allowlist') "out=$($r.Out)"
+
+        $dispatcherPath = Join-Path $work 'subagent-gate.py'
+        $originalDispatcher = [IO.File]::ReadAllText($dispatcherPath)
+        $fastDispatcher = [regex]::Replace($originalDispatcher, '(?m)^GATE_TIMEOUT_SECONDS = \d+$', 'GATE_TIMEOUT_SECONDS = 1')
+        $timeoutGatePath = Join-Path $work "documenter-stop.$(if ($d -eq 'sh') { 'sh' } else { 'ps1' })"
+        $originalTimeoutGate = [IO.File]::ReadAllText($timeoutGatePath)
+        $timeoutGate = if ($d -eq 'sh') {
+            'exec python -c "import time; time.sleep(5)"'
+        } else {
+            "Start-Sleep -Seconds 5; Write-Output '{}'"
+        }
+        [IO.File]::WriteAllText($dispatcherPath, $fastDispatcher, $utf8)
+        [IO.File]::WriteAllText($timeoutGatePath, $timeoutGate, $utf8)
+        $r = Invoke-Gate $work (New-StopPayload 'documenter' 'documenter') $d
+        Add-Result "G27_${d}_an_inner_timeout_blocks_instead_of_passing" `
+            ($fastDispatcher -ne $originalDispatcher -and (Get-Prop $r.Json 'decision') -eq 'block' -and
+             (Get-Prop $r.Json 'reason') -match 'documenter gate failed.*timed out') "out=$($r.Out)"
+        [IO.File]::WriteAllText($dispatcherPath, $originalDispatcher, $utf8)
+        [IO.File]::WriteAllText($timeoutGatePath, $originalTimeoutGate, $utf8)
     }
 
     $hooks = Get-Content (Join-Path $ghDir 'hooks/agent-hooks.json') -Raw | ConvertFrom-Json
     $template = Get-Content (Join-Path $ghDir 'hooks/subagent-gate.json.template') -Raw | ConvertFrom-Json
     Add-Result 'R1_dispatcher_registration_stays_inactive_until_live_acceptance' `
         (($hooks | ConvertTo-Json -Depth 10) -notmatch 'subagent-gate' -and $template.hooks.subagentStop[0].args[0] -match 'subagent-gate\.py') 'production registration and native template'
+    $dispatcherText = Get-Content (Join-Path $hookScripts 'subagent-gate.py') -Raw
+    $innerTimeoutMatch = [regex]::Match($dispatcherText, '(?m)^GATE_TIMEOUT_SECONDS\s*=\s*(\d+)\s*$')
+    $innerTimeout = if ($innerTimeoutMatch.Success) { [int]$innerTimeoutMatch.Groups[1].Value } else { 0 }
+    $hostTimeout = [int]$template.hooks.subagentStop[0].timeoutSec
+    Add-Result 'R3_inner_timeout_stays_10_seconds_below_host_timeout' `
+        ($innerTimeout -gt 0 -and $hostTimeout -ge ($innerTimeout + 10)) "inner=${innerTimeout}s host=${hostTimeout}s"
 
     $scoped = @(foreach ($role in 'implementer', 'test-writer', 'refactorer', 'documenter', 'compliance-checker') {
             $text = Get-Content (Join-Path $ghDir "agents/$role.agent.md") -Raw
