@@ -17,6 +17,7 @@ SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 SAFE_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
 SCHEMA_VERSION = 1
 ROOT_MESSAGES_VERSION = "1"
+NESTED_HOOKS_VERSION = "1"
 UNIT = "nano-AIU"
 DECISIONS = {
     "decision": frozenset({"allow", "approve", "block", "continue", "deny", "ask"}),
@@ -114,6 +115,11 @@ def _connect(store: Path, session_id: str) -> sqlite3.Connection:
             agent_name TEXT NOT NULL,
             agent_type TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS subagent_parents (
+            agent_id TEXT PRIMARY KEY,
+            parent_agent_id TEXT NOT NULL,
+            root_bound INTEGER NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS user_messages (
             event_key TEXT PRIMARY KEY,
             timestamp_ms INTEGER
@@ -160,6 +166,35 @@ def _decision_values(value: object) -> list[tuple[str, str]]:
         for nested in value:
             found.extend(_decision_values(nested))
     return found
+
+
+def _root_bound_agent(connection: sqlite3.Connection, agent_id: object) -> bool:
+    if not isinstance(agent_id, str) or not agent_id:
+        return False
+    row = connection.execute("SELECT root_bound FROM subagent_parents WHERE agent_id = ?", (agent_id,)).fetchone()
+    return bool(row and row[0])
+
+
+def _record_subagent_parent(
+    connection: sqlite3.Connection,
+    agent_id: object,
+    parent_agent_id: object,
+    root_bound: bool,
+) -> None:
+    if not isinstance(agent_id, str) or not agent_id or not isinstance(parent_agent_id, str) or not parent_agent_id:
+        return
+    prior = connection.execute(
+        "SELECT parent_agent_id FROM subagent_parents WHERE agent_id = ?", (agent_id,)
+    ).fetchone()
+    if prior and prior[0] != parent_agent_id:
+        _set_meta(connection, "nested_identity_conflict", 1)
+        connection.execute("UPDATE subagent_parents SET root_bound = 0 WHERE agent_id = ?", (agent_id,))
+        return
+    connection.execute(
+        "INSERT INTO subagent_parents(agent_id, parent_agent_id, root_bound) VALUES(?, ?, ?) "
+        "ON CONFLICT(agent_id) DO UPDATE SET root_bound = MAX(root_bound, excluded.root_bound)",
+        (agent_id, parent_agent_id, int(root_bound)),
+    )
 
 
 def _insert_event(
@@ -276,10 +311,20 @@ def _insert_event(
         invocation_id = invocation_id if isinstance(invocation_id, str) else None
         hook_type = _safe_label(data.get("hookType"))
         timestamp_ms = _timestamp_ms(input_data.get("timestamp")) or _timestamp_ms(event.get("timestamp"))
+        agent_id = input_data.get("agentId")
+        parent_agent_id = input_data.get("parentAgentId")
+        session_match = input_data.get("sessionId") == session_id
+        if not session_match:
+            session_match = parent_agent_id == session_id or _root_bound_agent(connection, parent_agent_id)
+        if not session_match:
+            session_match = _root_bound_agent(connection, agent_id)
+        if hook_type == "subagentStart":
+            parent_bound = parent_agent_id == session_id or _root_bound_agent(connection, parent_agent_id)
+            _record_subagent_parent(connection, agent_id, parent_agent_id, session_match or parent_bound)
         connection.execute(
             "INSERT OR IGNORE INTO hook_events(event_key, invocation_id, phase, hook_type, timestamp_ms, "
             "session_match, success, output_present) VALUES(?, ?, 'start', ?, ?, ?, NULL, 0)",
-            (key, invocation_id, hook_type, timestamp_ms, int(input_data.get("sessionId") == session_id)),
+            (key, invocation_id, hook_type, timestamp_ms, int(session_match)),
         )
         return
 
@@ -337,6 +382,54 @@ def _upgrade_root_messages(connection: sqlite3.Connection, events_file: Path, of
     connection.execute("DELETE FROM user_messages")
     connection.executemany("INSERT INTO user_messages(event_key, timestamp_ms) VALUES(?, ?)", messages)
     _set_meta(connection, "root_messages_version", ROOT_MESSAGES_VERSION)
+
+
+def _upgrade_nested_hooks(connection: sqlite3.Connection, events_file: Path, offset: int, session_id: str) -> None:
+    """Rebuild root-descendant hook bindings from the verified indexed prefix."""
+    seen: set[str] = set()
+    indexed = {row[0] for row in connection.execute("SELECT event_key FROM processed_events")}
+    connection.execute("DELETE FROM subagent_parents")
+    connection.execute("UPDATE hook_events SET session_match = 0 WHERE phase = 'start'")
+    _set_meta(connection, "nested_identity_conflict", 0)
+    with events_file.open("rb") as source:
+        while source.tell() < offset:
+            raw = source.readline()
+            if not raw.endswith(b"\n") or source.tell() > offset:
+                raise ValueError("nested_index_upgrade_source_changed")
+            try:
+                event = json.loads(raw.decode("utf-8-sig"))
+            except (UnicodeDecodeError, ValueError) as error:
+                raise ValueError("nested_index_upgrade_source_changed") from error
+            if not isinstance(event, dict):
+                continue
+            key = _event_key(event, raw)
+            if key in seen:
+                continue
+            seen.add(key)
+            if event.get("type") != "hook.start":
+                continue
+            data = event.get("data")
+            data = data if isinstance(data, dict) else {}
+            input_data = data.get("input")
+            input_data = input_data if isinstance(input_data, dict) else {}
+            agent_id = input_data.get("agentId")
+            parent_agent_id = input_data.get("parentAgentId")
+            session_match = input_data.get("sessionId") == session_id
+            if not session_match:
+                session_match = parent_agent_id == session_id or _root_bound_agent(connection, parent_agent_id)
+            if not session_match:
+                session_match = _root_bound_agent(connection, agent_id)
+            connection.execute(
+                "UPDATE hook_events SET session_match = ? WHERE event_key = ? AND phase = 'start'",
+                (int(session_match), key),
+            )
+            if _safe_label(data.get("hookType")) == "subagentStart":
+                parent_bound = parent_agent_id == session_id or _root_bound_agent(connection, parent_agent_id)
+                _record_subagent_parent(connection, agent_id, parent_agent_id, session_match or parent_bound)
+
+    if seen != indexed:
+        raise ValueError("nested_index_upgrade_source_changed")
+    _set_meta(connection, "nested_hooks_version", NESTED_HOOKS_VERSION)
 
 
 def refresh(
@@ -401,6 +494,26 @@ def refresh(
                 raise ValueError("receipt_index_upgrade_required")
             else:
                 _set_meta(connection, "root_messages_version", ROOT_MESSAGES_VERSION)
+        nested_hooks_version = _meta(connection, "nested_hooks_version")
+        if nested_hooks_version and nested_hooks_version != NESTED_HOOKS_VERSION:
+            raise ValueError("nested_index_version_unsupported")
+        if not nested_hooks_version:
+            if offset:
+                if (
+                    gap
+                    or _meta(connection, "head_seen") != "1"
+                    or _meta(connection, "parse_errors", "0") != "0"
+                    or not previous_first_hash
+                    or not previous_last_hash
+                    or not previous_last_length
+                    or (max_tail_bytes is not None and offset > max_tail_bytes)
+                ):
+                    raise ValueError("nested_index_upgrade_required")
+                _upgrade_nested_hooks(connection, events_file, offset, session_id)
+            elif connection.execute("SELECT 1 FROM processed_events LIMIT 1").fetchone():
+                raise ValueError("nested_index_upgrade_required")
+            else:
+                _set_meta(connection, "nested_hooks_version", NESTED_HOOKS_VERSION)
         if first_hash:
             _set_meta(connection, "first_line_hash", first_hash)
         _set_meta(connection, "history_gap", gap)
@@ -602,6 +715,10 @@ def receipt(store: Path, session_id: str, timestamp: object) -> dict[str, str]:
         connection.execute("BEGIN")
         if _meta(connection, "root_messages_version") != ROOT_MESSAGES_VERSION:
             return {"systemMessage": "Copilot turn receipt unavailable: turn boundary index needs an upgrade."}
+        if _meta(connection, "nested_hooks_version") != NESTED_HOOKS_VERSION:
+            return {"systemMessage": "Copilot turn receipt unavailable: nested hook index needs an upgrade."}
+        if _meta(connection, "nested_identity_conflict", "0") != "0":
+            return {"systemMessage": "Copilot turn receipt unavailable: nested agent identity is ambiguous."}
         if any(_meta(connection, key, "0") != "0" for key in ("history_gap", "tail_pending", "parse_errors")):
             return {"systemMessage": "Copilot turn receipt unavailable: session event history is incomplete."}
         current = connection.execute(
@@ -692,6 +809,9 @@ def main(argv: list[str] | None = None) -> int:
                 "receipt_index_upgrade_required",
                 "receipt_index_upgrade_source_changed",
                 "receipt_index_version_unsupported",
+                "nested_index_upgrade_required",
+                "nested_index_upgrade_source_changed",
+                "nested_index_version_unsupported",
             }
             else "event_store_unavailable"
         )
