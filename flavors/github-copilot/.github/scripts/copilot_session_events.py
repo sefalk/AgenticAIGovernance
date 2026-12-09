@@ -16,6 +16,7 @@ from typing import Any
 SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 SAFE_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
 SCHEMA_VERSION = 1
+ROOT_MESSAGES_VERSION = "1"
 UNIT = "nano-AIU"
 DECISIONS = {
     "decision": frozenset({"allow", "approve", "block", "continue", "deny", "ask"}),
@@ -261,7 +262,7 @@ def _insert_event(
         )
         return
 
-    if event_type == "user.message":
+    if event_type == "user.message" and "agentId" not in event:
         connection.execute(
             "INSERT OR IGNORE INTO user_messages(event_key, timestamp_ms) VALUES(?, ?)",
             (key, _timestamp_ms(event.get("timestamp"))),
@@ -309,6 +310,35 @@ def _insert_event(
                 )
 
 
+def _upgrade_root_messages(connection: sqlite3.Connection, events_file: Path, offset: int) -> None:
+    """Rebuild only turn boundaries from the indexed, verified source prefix."""
+    seen: set[str] = set()
+    messages: list[tuple[str, int | None]] = []
+    with events_file.open("rb") as source:
+        while source.tell() < offset:
+            raw = source.readline()
+            if not raw.endswith(b"\n") or source.tell() > offset:
+                raise ValueError("receipt_index_upgrade_source_changed")
+            try:
+                event = json.loads(raw.decode("utf-8-sig"))
+            except (UnicodeDecodeError, ValueError) as error:
+                raise ValueError("receipt_index_upgrade_source_changed") from error
+            if not isinstance(event, dict):
+                continue
+            key = _event_key(event, raw)
+            if key in seen:
+                continue
+            seen.add(key)
+            if event.get("type") == "user.message" and "agentId" not in event and isinstance(event.get("data"), dict):
+                messages.append((key, _timestamp_ms(event.get("timestamp"))))
+    indexed = {row[0] for row in connection.execute("SELECT event_key FROM processed_events")}
+    if seen != indexed:
+        raise ValueError("receipt_index_upgrade_source_changed")
+    connection.execute("DELETE FROM user_messages")
+    connection.executemany("INSERT INTO user_messages(event_key, timestamp_ms) VALUES(?, ?)", messages)
+    _set_meta(connection, "root_messages_version", ROOT_MESSAGES_VERSION)
+
+
 def refresh(
     events_file: Path,
     session_id: str,
@@ -351,6 +381,26 @@ def refresh(
         if previous_first_hash and first_hash and previous_first_hash != first_hash:
             gap = 1
             _set_meta(connection, "head_seen", 0)
+        message_version = _meta(connection, "root_messages_version")
+        if message_version and message_version != ROOT_MESSAGES_VERSION:
+            raise ValueError("receipt_index_version_unsupported")
+        if not message_version:
+            if offset:
+                if (
+                    gap
+                    or _meta(connection, "head_seen") != "1"
+                    or _meta(connection, "parse_errors", "0") != "0"
+                    or not previous_first_hash
+                    or not previous_last_hash
+                    or not previous_last_length
+                    or (max_tail_bytes is not None and offset > max_tail_bytes)
+                ):
+                    raise ValueError("receipt_index_upgrade_required")
+                _upgrade_root_messages(connection, events_file, offset)
+            elif connection.execute("SELECT 1 FROM processed_events LIMIT 1").fetchone():
+                raise ValueError("receipt_index_upgrade_required")
+            else:
+                _set_meta(connection, "root_messages_version", ROOT_MESSAGES_VERSION)
         if first_hash:
             _set_meta(connection, "first_line_hash", first_hash)
         _set_meta(connection, "history_gap", gap)
@@ -549,6 +599,11 @@ def receipt(store: Path, session_id: str, timestamp: object) -> dict[str, str]:
     if connection is None:
         return {"systemMessage": "Copilot turn receipt unavailable: session events have not been indexed."}
     try:
+        connection.execute("BEGIN")
+        if _meta(connection, "root_messages_version") != ROOT_MESSAGES_VERSION:
+            return {"systemMessage": "Copilot turn receipt unavailable: turn boundary index needs an upgrade."}
+        if any(_meta(connection, key, "0") != "0" for key in ("history_gap", "tail_pending", "parse_errors")):
+            return {"systemMessage": "Copilot turn receipt unavailable: session event history is incomplete."}
         current = connection.execute(
             "SELECT invocation_id FROM hook_events WHERE phase = 'start' AND hook_type = 'agentStop' "
             "AND session_match = 1 AND timestamp_ms BETWEEN ? AND ? "
@@ -634,6 +689,9 @@ def main(argv: list[str] | None = None) -> int:
                 "event_path_session_mismatch",
                 "session_events_missing",
                 "store_session_mismatch",
+                "receipt_index_upgrade_required",
+                "receipt_index_upgrade_source_changed",
+                "receipt_index_version_unsupported",
             }
             else "event_store_unavailable"
         )
