@@ -1609,6 +1609,81 @@ print(json.dumps(getattr(mod, "REPORT_FIELD_KINDS", {})))
     if (-not $results['C587_success_without_verdict_is_unavailable']) {
         Write-Host "  (receipt exit=$LASTEXITCODE output=$($receipt.Trim()))"
     }
+
+    $boundaryLines = @(
+        (New-CopilotEvent 'session.start' ($T0 - 5000) @{ sessionId = $copilotSid }),
+        (New-CopilotEvent 'user.message' ($T0 - 4000) @{}),
+        (New-CopilotUsage 'boundary-usage' 321 ($T0 - 3900) '' $copilotSid),
+        (New-CopilotEvent 'hook.start' ($T0 - 3500) @{ hookInvocationId = 'child-stop'; hookType = 'subagentStop'
+            input = @{ sessionId = $copilotSid; timestamp = ($T0 - 3500) } }),
+        (New-CopilotEvent 'hook.end' ($T0 - 3400) @{ hookInvocationId = 'child-stop'; hookType = 'subagentStop'
+            success = $true; output = @{ decision = 'block' } }),
+        (New-CopilotEvent 'user.message' ($T0 - 3000) @{} $copilotAgent),
+        (New-CopilotEvent 'hook.start' ($T0 - 2000) @{ hookInvocationId = 'root-stop'; hookType = 'agentStop'
+            input = @{ sessionId = $copilotSid; timestamp = ($T0 - 2000) } }),
+        (New-CopilotEvent 'user.message' ($T0 - 1000) @{}),
+        (New-CopilotEvent 'hook.start' $T0 @{ hookInvocationId = 'clean-stop'; hookType = 'agentStop'
+            input = @{ sessionId = $copilotSid; timestamp = $T0 } })
+    )
+    $dir = New-CopilotFixture $copilotSid $boundaryLines
+    $fixtures += $dir
+    $store = Join-Path (Split-Path $dir) 'store'
+    $null = Invoke-CopilotSnapshot $dir $store
+    $oldTime = [DateTimeOffset]::FromUnixTimeMilliseconds($T0 - 2000).UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
+    $cleanTime = [DateTimeOffset]::FromUnixTimeMilliseconds($T0).UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
+    $blockedReceipt = Invoke-CopilotReceipt $store $copilotSid $oldTime
+    $cleanReceipt = Invoke-CopilotReceipt $store $copilotSid $cleanTime
+    $results['C587_child_message_does_not_hide_block'] = ($blockedReceipt.Code -eq 0 -and
+        $blockedReceipt.Output -match 'subagentStop decision block')
+    $results['C587_next_root_turn_does_not_replay_block'] = ($cleanReceipt.Code -eq 0 -and
+        $cleanReceipt.Output -match 'no explicit gate verdict' -and $cleanReceipt.Output -notmatch 'decision block')
+
+    $legacy = @'
+import json, sqlite3, sys
+from pathlib import Path
+events = [json.loads(line) for line in Path(sys.argv[2]).read_text(encoding="utf-8").splitlines()]
+child = next(event for event in events if event["type"] == "user.message" and event.get("agentId"))
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute("DELETE FROM metadata WHERE key = 'root_messages_version'")
+    db.execute("INSERT OR REPLACE INTO user_messages(event_key, timestamp_ms) VALUES(?, ?)", (child["id"], int(sys.argv[3])))
+'@
+    $legacy | & $python - (Join-Path $store "$copilotSid.sqlite3") (Join-Path $dir 'events.jsonl') ($T0 - 3000)
+    $legacyReceipt = Invoke-CopilotReceipt $store $copilotSid $oldTime
+    $results['C587_legacy_receipt_requires_upgrade'] = ($legacyReceipt.Code -eq 0 -and
+        $legacyReceipt.Output -match 'unavailable.*upgrade' -and $legacyReceipt.Output -notmatch 'decision block')
+    $upgraded = Invoke-CopilotSnapshot $dir $store
+    $upgradedReport = $upgraded.Output | ConvertFrom-Json
+    $upgradedReceipt = Invoke-CopilotReceipt $store $copilotSid $oldTime
+    $results['C587_upgrade_repairs_boundaries_and_preserves_usage'] = ($upgraded.Code -eq 0 -and
+        $upgradedReport.nano_aiu_total -eq 321 -and $upgradedReport.usage_records -eq 1 -and
+        $upgradedReceipt.Output -match 'subagentStop decision block')
+
+    $legacy | & $python - (Join-Path $store "$copilotSid.sqlite3") (Join-Path $dir 'events.jsonl') ($T0 - 3000)
+    $boundedProbe = @'
+import importlib.util, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("copilot_events", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+try:
+    module.refresh(Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]), max_tail_bytes=1)
+except ValueError as error:
+    print(error)
+'@
+    $bounded = $boundedProbe | & $python - $copilotEvents (Join-Path $dir 'events.jsonl') $copilotSid $store
+    $pendingReceipt = Invoke-CopilotReceipt $store $copilotSid $oldTime
+    $results['C587_bounded_upgrade_defers_without_stale_receipt'] = (
+        $bounded -eq 'receipt_index_upgrade_required' -and $pendingReceipt.Output -match 'unavailable.*upgrade')
+    $null = Invoke-CopilotSnapshot $dir $store
+    $recoveredReceipt = Invoke-CopilotReceipt $store $copilotSid $oldTime
+    $results['C587_deferred_upgrade_recovers'] = ($recoveredReceipt.Output -match 'subagentStop decision block')
+
+    $legacy | & $python - (Join-Path $store "$copilotSid.sqlite3") (Join-Path $dir 'events.jsonl') ($T0 - 3000)
+    [IO.File]::WriteAllText((Join-Path $dir 'events.jsonl'), ($boundaryLines[0] + "`n"))
+    $truncatedUpgrade = Invoke-CopilotSnapshot $dir $store
+    $truncatedReceipt = Invoke-CopilotReceipt $store $copilotSid $oldTime
+    $results['C587_truncated_legacy_source_cannot_validate_receipt'] = ($truncatedUpgrade.Code -ne 0 -and
+        $truncatedReceipt.Output -match 'unavailable.*upgrade' -and $truncatedReceipt.Output -notmatch 'decision block')
 }
 finally {
     foreach ($f in $fixtures) {
