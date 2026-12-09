@@ -1684,6 +1684,82 @@ except ValueError as error:
     $truncatedReceipt = Invoke-CopilotReceipt $store $copilotSid $oldTime
     $results['C587_truncated_legacy_source_cannot_validate_receipt'] = ($truncatedUpgrade.Code -ne 0 -and
         $truncatedReceipt.Output -match 'unavailable.*upgrade' -and $truncatedReceipt.Output -notmatch 'decision block')
+
+    $parentAgent = 'root-parent-agent'
+    $nestedAgent = 'nested-child-agent'
+    $nestedSession = 'nested-child-session'
+    $nestedLines = @(
+        (New-CopilotEvent 'session.start' ($T0 - 4000) @{ sessionId = $copilotSid }),
+        (New-CopilotEvent 'user.message' ($T0 - 3000) @{}),
+        (New-CopilotUsage 'nested-usage' 321 ($T0 - 2900) '' $copilotSid),
+        (New-CopilotEvent 'subagent.started' ($T0 - 2800) @{ agentName = 'coordinator'; agentType = 'coordinator'; toolCallId = 'parent-call' } $parentAgent),
+        (New-CopilotEvent 'hook.start' ($T0 - 2700) @{ hookInvocationId = 'parent-start'; hookType = 'subagentStart'
+            input = @{ sessionId = $copilotSid; agentId = $parentAgent; parentAgentId = $copilotSid; timestamp = ($T0 - 2700) } }),
+        (New-CopilotEvent 'hook.end' ($T0 - 2650) @{ hookInvocationId = 'parent-start'; hookType = 'subagentStart'; success = $true; output = @{} }),
+        (New-CopilotEvent 'subagent.started' ($T0 - 2400) @{ agentName = 'implementer'; agentType = 'implementer'; toolCallId = 'nested-call' } $nestedAgent),
+        (New-CopilotEvent 'hook.start' ($T0 - 2300) @{ hookInvocationId = 'nested-start'; hookType = 'subagentStart'
+            input = @{ sessionId = $nestedSession; agentId = $nestedAgent; parentAgentId = $parentAgent; timestamp = ($T0 - 2300) } } $parentAgent),
+        (New-CopilotEvent 'hook.end' ($T0 - 2250) @{ hookInvocationId = 'nested-start'; hookType = 'subagentStart'; success = $true; output = @{} } $parentAgent),
+        (New-CopilotEvent 'hook.start' ($T0 - 2000) @{ hookInvocationId = 'nested-stop'; hookType = 'subagentStop'
+            input = @{ sessionId = $nestedSession; agentId = $nestedAgent; parentAgentId = $parentAgent; timestamp = ($T0 - 2000) } } $parentAgent),
+        (New-CopilotEvent 'hook.end' ($T0 - 1900) @{ hookInvocationId = 'nested-stop'; hookType = 'subagentStop'; success = $true
+            output = @{ decision = 'block'; reason = 'nested gate' } } $parentAgent),
+        (New-CopilotEvent 'hook.start' ($T0 - 1800) @{ hookInvocationId = 'foreign-stop'; hookType = 'subagentStop'
+            input = @{ sessionId = 'foreign-session'; agentId = 'foreign-agent'; parentAgentId = 'unrelated-agent'; timestamp = ($T0 - 1800) } } 'unrelated-agent'),
+        (New-CopilotEvent 'hook.end' ($T0 - 1700) @{ hookInvocationId = 'foreign-stop'; hookType = 'subagentStop'; success = $true
+            output = @{ decision = 'block'; reason = 'foreign gate' } } 'unrelated-agent'),
+        (New-CopilotEvent 'hook.start' $T0 @{ hookInvocationId = 'nested-root-stop'; hookType = 'agentStop'
+            input = @{ sessionId = $copilotSid; timestamp = $T0 } })
+    )
+    $dir = New-CopilotFixture $copilotSid $nestedLines
+    $fixtures += $dir
+    $store = Join-Path (Split-Path $dir) 'store'
+    $nestedBeforeUpgrade = Invoke-CopilotSnapshot $dir $store
+    $nestedReceipt = Invoke-CopilotReceipt $store $copilotSid `
+        ([DateTimeOffset]::FromUnixTimeMilliseconds($T0).UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss.fffZ'))
+    $results['C587_root_receipt_includes_nested_root_descendant_only'] = (
+        $nestedReceipt.Code -eq 0 -and $nestedReceipt.Output -match 'subagentStop decision block' -and
+        $nestedReceipt.Output -notmatch 'x2' -and $nestedReceipt.Output -notmatch 'unavailable')
+    $nestedLegacy = @'
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute("DELETE FROM metadata WHERE key = 'nested_hooks_version'")
+    db.execute("DELETE FROM subagent_parents")
+    db.execute("UPDATE hook_events SET session_match = 0 WHERE phase = 'start' AND hook_type = 'subagentStop'")
+'@
+    $nestedLegacy | & $python - (Join-Path $store "$copilotSid.sqlite3")
+    $nestedOldReceipt = Invoke-CopilotReceipt $store $copilotSid `
+        ([DateTimeOffset]::FromUnixTimeMilliseconds($T0).UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss.fffZ'))
+    $results['C587_legacy_nested_index_reports_upgrade_needed'] = (
+        $nestedOldReceipt.Output -match 'unavailable.*nested hook index.*upgrade')
+    $nestedBounded = $boundedProbe | & $python - $copilotEvents (Join-Path $dir 'events.jsonl') $copilotSid $store
+    $nestedPending = Invoke-CopilotReceipt $store $copilotSid `
+        ([DateTimeOffset]::FromUnixTimeMilliseconds($T0).UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss.fffZ'))
+    $results['C587_bounded_nested_upgrade_defers_receipt'] = (
+        $nestedBounded -eq 'nested_index_upgrade_required' -and
+        $nestedPending.Output -match 'unavailable.*nested hook index.*upgrade')
+    $nestedUpgraded = Invoke-CopilotSnapshot $dir $store
+    $nestedUpgradeReport = $nestedUpgraded.Output | ConvertFrom-Json
+    $nestedRecovered = Invoke-CopilotReceipt $store $copilotSid `
+        ([DateTimeOffset]::FromUnixTimeMilliseconds($T0).UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss.fffZ'))
+    $results['C587_legacy_nested_upgrade_preserves_usage_and_receipt'] = (
+        $nestedBeforeUpgrade.Code -eq 0 -and $nestedUpgraded.Code -eq 0 -and
+        $nestedUpgradeReport.usage_records -eq 1 -and $nestedUpgradeReport.nano_aiu_total -eq 321 -and
+        $nestedRecovered.Output -match 'subagentStop decision block')
+
+    $ambiguousLines = @($nestedLines) + @(
+        (New-CopilotEvent 'hook.start' ($T0 - 1600) @{ hookInvocationId = 'nested-conflict'; hookType = 'subagentStart'
+            input = @{ sessionId = 'foreign-session'; agentId = $nestedAgent; parentAgentId = 'unrelated-agent'; timestamp = ($T0 - 1600) } })
+    )
+    $dir = New-CopilotFixture $copilotSid $ambiguousLines
+    $fixtures += $dir
+    $store = Join-Path (Split-Path $dir) 'store'
+    $null = Invoke-CopilotSnapshot $dir $store
+    $ambiguousReceipt = Invoke-CopilotReceipt $store $copilotSid `
+        ([DateTimeOffset]::FromUnixTimeMilliseconds($T0).UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss.fffZ'))
+    $results['C587_conflicting_nested_parent_fails_closed'] = (
+        $ambiguousReceipt.Output -match 'unavailable.*identity is ambiguous' -and
+        $ambiguousReceipt.Output -notmatch 'decision block')
 }
 finally {
     foreach ($f in $fixtures) {

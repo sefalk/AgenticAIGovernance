@@ -5,3 +5,6 @@
   their boundaries transactionally from the verified indexed source; if that
   source is incomplete or a bounded refresh cannot scan it, receipts remain
   unavailable until a safe upgrade is possible. Usage facts are retained.
+- Root receipts include nested-subagent verdicts only when the observed
+  `parentAgentId` chain reaches the root session; conflicting agent identities
+  fail closed rather than being attributed.
