@@ -384,11 +384,38 @@ function Invoke-AfBlockDangerousPolicy {
         return ($seg -creplace $gitGlobalRe, '$1')
     }
 
+    function Remove-FormatOperators([string]$seg) {
+        if ($seg -notmatch '\s-f(?=\s|$)') { return $seg }
+        $tokens = $null
+        $errors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseInput($seg, [ref]$tokens, [ref]$errors)
+        if ($errors.Count) { return $seg }
+        $expressions = $ast.FindAll({
+            param($node)
+            $node -is [System.Management.Automation.Language.BinaryExpressionAst] -and
+                $node.Operator -eq [System.Management.Automation.Language.TokenKind]::Format
+        }, $true)
+        $chars = $seg.ToCharArray()
+        foreach ($expression in $expressions) {
+            # Mask only parsed operators; Git command parameters and executed subexpressions remain visible.
+            foreach ($token in $tokens) {
+                if ($token.Kind -eq [System.Management.Automation.Language.TokenKind]::Format -and
+                    $token.Extent.StartOffset -ge $expression.Left.Extent.EndOffset -and
+                    $token.Extent.EndOffset -le $expression.Right.Extent.StartOffset) {
+                    for ($index = $token.Extent.StartOffset; $index -lt $token.Extent.EndOffset; $index++) {
+                        $chars[$index] = ' '
+                    }
+                }
+            }
+        }
+        return (-join $chars)
+    }
+
     function Get-ScanUnits([string]$cmd) {
         $units = New-Object System.Collections.Generic.List[string]
         foreach ($raw in (Split-TopLevel $cmd)) {
             if (-not $raw.Trim()) { continue }
-            $seg = Remove-GitGlobalOptions $raw
+            $seg = Remove-FormatOperators (Remove-GitGlobalOptions $raw)
             $isBareLiteral = $seg -match '^\s*("[^"]*"|''[^'']*'')\s*$'
             if ($isBareLiteral -or $seg -match $dataCarrierRe) {
                 $units.Add((Remove-QuotedData $seg))
