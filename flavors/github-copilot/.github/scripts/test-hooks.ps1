@@ -4416,7 +4416,11 @@ function New-CcSession {
 function Invoke-CcStop([string]$Json) {
     # A missing hook is a failed case, not a crashed suite.
     if (-not (Test-Path (Join-Path $scriptDir 'compliance-checker-stop.ps1'))) { return '' }
-    (Invoke-Hook -Script 'compliance-checker-stop.ps1' -JsonInput $Json -Branch 'agent/72-x' -Files @{ 'README.md' = 'x' }).Output
+    $files = @{
+        'README.md' = 'x'
+        '.github/scripts/copilot_session_events.py' = Get-Content (Join-Path $githubDir 'scripts/copilot_session_events.py') -Raw
+    }
+    (Invoke-Hook -Script 'compliance-checker-stop.ps1' -JsonInput $Json -Branch 'agent/72-x' -Files $files).Output
 }
 
 $ccQuote = "Post-Flight Verdict: PASS. RETRO_DIR is docs/retros (.github/af-env.conf:12)."
@@ -4448,6 +4452,165 @@ $ccAgent = Get-Content (Join-Path $githubDir 'agents/compliance-checker.agent.md
 Assert-True "the compliance-checker registers the hook as SubagentStop" `
     ($ccAgent -match '(?s)^---.*hooks:\s*\n\s*SubagentStop:.*compliance-checker-stop\.sh.*compliance-checker-stop\.ps1.*?\n---') `
     "compliance-checker.agent.md has no SubagentStop registration for compliance-checker-stop"
+
+Write-Output "## compliance-checker native session events"
+function New-CcNativeEvent {
+    param([string]$Type, [hashtable]$Data, [string]$AgentId = '')
+    $event = [ordered]@{
+        type = $Type
+        id = [guid]::NewGuid().ToString()
+        timestamp = '2026-12-10T12:00:00.000Z'
+        data = $Data
+    }
+    if ($AgentId) { $event.agentId = $AgentId }
+    return ($event | ConvertTo-Json -Compress -Depth 12)
+}
+
+$ccNativeBase = Join-Path ([IO.Path]::GetTempPath()) "af-587-native-$(Get-Random)"
+$ccNativeRoot = Join-Path $ccNativeBase 'session-state'
+$ccNativeSid = 'native-checker-session'
+$ccNativeAgent = 'native-checker-agent'
+$ccNativeDir = Join-Path $ccNativeRoot $ccNativeSid
+New-Item -ItemType Directory -Path $ccNativeDir -Force | Out-Null
+$ccNativeEvents = Join-Path $ccNativeDir 'events.jsonl'
+$ccNativeResponse = "Post-Flight Verdict: PASS. RETRO_DIR is docs/retros (.github/af-env.conf:12)."
+$ccPreviousEventsRoot = $env:AF_SESSION_EVENTS_ROOT
+$ccMissingNativeBase = $null
+try {
+    $env:AF_SESSION_EVENTS_ROOT = $ccNativeRoot
+    $ccLocalAgentPayload = New-CcSession -Text $ccQuote | ConvertFrom-Json
+    $ccLocalAgentPayload | Add-Member -NotePropertyName agent_id -NotePropertyValue 'toolu_local_checker'
+    $ccLocalAgentPayload | Add-Member -NotePropertyName response -NotePropertyValue $ccQuote
+    $ccLocalAgent = Invoke-CcStop ($ccLocalAgentPayload | ConvertTo-Json -Compress)
+    Assert-True "Local SubagentStop with agent_id still blocks a quoted report with no read" `
+        ($ccLocalAgent -match '"decision":\s*"block"' -and $ccLocalAgent -match 'af-env\.conf') "got: $ccLocalAgent" -Subject $ccLocalAgent
+
+    $ccLocalAgentReadPayload = New-CcSession -Text $ccQuote -Reads @('c:\repo\.github\af-env.conf') | ConvertFrom-Json
+    $ccLocalAgentReadPayload | Add-Member -NotePropertyName agent_id -NotePropertyValue 'toolu_local_checker'
+    $ccLocalAgentReadPayload | Add-Member -NotePropertyName response -NotePropertyValue $ccQuote
+    $ccLocalAgentRead = Invoke-CcStop ($ccLocalAgentReadPayload | ConvertTo-Json -Compress)
+    Assert-True "Local SubagentStop with agent_id still accepts a matching debug-log read" `
+        ($ccLocalAgentRead -notmatch '"decision":\s*"block"' -and $ccLocalAgentRead -match 'PASS') "got: $ccLocalAgentRead" -Subject $ccLocalAgentRead
+
+    $ccNativeLines = @(
+        (New-CcNativeEvent 'session.start' @{ sessionId = $ccNativeSid }),
+        (New-CcNativeEvent 'subagent.started' @{ agentName = 'compliance-checker'; agentType = 'compliance-checker' } $ccNativeAgent),
+        (New-CcNativeEvent 'tool.execution_start' @{ toolCallId = 'checker-read'; toolName = 'view'
+            arguments = @{ path = 'C:\fixture\.github\af-env.conf' } } $ccNativeAgent),
+        (New-CcNativeEvent 'tool.execution_complete' @{ toolCallId = 'checker-read'; success = $true } $ccNativeAgent),
+        (New-CcNativeEvent 'hook.start' @{ hookInvocationId = 'checker-stop'; hookType = 'subagentStop'
+            input = @{ sessionId = $ccNativeSid; agentId = $ccNativeAgent; agentName = 'compliance-checker'
+                response = $ccNativeResponse; stop_hook_active = $false } })
+    )
+    [IO.File]::WriteAllText($ccNativeEvents, ($ccNativeLines -join "`n") + "`n", (New-Object Text.UTF8Encoding $false))
+    $ccNativePayload = @{
+        sessionId = $ccNativeSid
+        agentId = $ccNativeAgent
+        response = $ccNativeResponse
+        stop_hook_active = $false
+    } | ConvertTo-Json -Compress
+    $ccNativeRead = Invoke-CcStop $ccNativePayload
+    Assert-True "native SubagentStop accepts a successful view read for the same checker" `
+        ($ccNativeRead -notmatch '"decision":\s*"block"' -and $ccNativeRead -match 'read check PASS') "got: $ccNativeRead" -Subject $ccNativeRead
+
+    $ccMissingSession = (New-CcSession -Text $ccNativeResponse -Reads @('C:\fixture\.github\af-env.conf') | ConvertFrom-Json)
+    $ccMissingNativeBase = Split-Path -Parent (Split-Path -Parent $ccMissingSession.transcript_path)
+    $ccMissingNativePayload = @{
+        sessionId = $ccMissingSession.session_id
+        agentId = $ccNativeAgent
+        response = $ccNativeResponse
+        stop_hook_active = $false
+        transcriptPath = $ccMissingSession.transcript_path
+    } | ConvertTo-Json -Compress
+    $ccMissingNative = Invoke-CcStop $ccMissingNativePayload
+    Assert-True "native-shaped input without events does not fall back to a debug log" `
+        ($ccMissingNative -notmatch '"decision":\s*"block"' -and $ccMissingNative -match 'not measurable') `
+        "got: $ccMissingNative" -Subject $ccMissingNative
+
+    $ccOtherAgent = 'unrelated-agent'
+    $ccForeignReadLines = @(
+        (New-CcNativeEvent 'session.start' @{ sessionId = $ccNativeSid }),
+        (New-CcNativeEvent 'subagent.started' @{ agentName = 'compliance-checker'; agentType = 'compliance-checker' } $ccNativeAgent),
+        (New-CcNativeEvent 'tool.execution_start' @{ toolCallId = 'other-read'; toolName = 'view'
+            arguments = @{ path = 'C:\fixture\.github\af-env.conf' } } $ccOtherAgent),
+        (New-CcNativeEvent 'tool.execution_complete' @{ toolCallId = 'other-read'; success = $true } $ccOtherAgent),
+        (New-CcNativeEvent 'hook.start' @{ hookInvocationId = 'checker-stop'; hookType = 'subagentStop'
+            input = @{ sessionId = $ccNativeSid; agentId = $ccNativeAgent; agentName = 'compliance-checker'
+                response = $ccNativeResponse; stop_hook_active = $false } })
+    )
+    [IO.File]::WriteAllText($ccNativeEvents, ($ccForeignReadLines -join "`n") + "`n", (New-Object Text.UTF8Encoding $false))
+    $ccForeignRead = Invoke-CcStop $ccNativePayload
+    Assert-True "a different agent's successful view cannot satisfy the checker read" `
+        ($ccForeignRead -match '"decision":\s*"block"' -and $ccForeignRead -match 'af-env\.conf') "got: $ccForeignRead" -Subject $ccForeignRead
+
+    $ccUnattributedLines = @(
+        $ccNativeLines[0],
+        $ccNativeLines[1],
+        (New-CcNativeEvent 'tool.execution_start' @{ toolCallId = 'checker-read'; toolName = 'view'
+            arguments = @{ path = 'C:\fixture\.github\af-env.conf' } }),
+        (New-CcNativeEvent 'tool.execution_complete' @{ toolCallId = 'checker-read'; success = $true }),
+        $ccNativeLines[-1]
+    )
+    [IO.File]::WriteAllText($ccNativeEvents, ($ccUnattributedLines -join "`n") + "`n", (New-Object Text.UTF8Encoding $false))
+    $ccUnattributed = Invoke-CcStop $ccNativePayload
+    Assert-True "a native read without agentId is unmeasurable, not a false block" `
+        ($ccUnattributed -notmatch '"decision":\s*"block"' -and $ccUnattributed -match 'not measurable') `
+        "got: $ccUnattributed" -Subject $ccUnattributed
+
+    $ccIncompleteLines = @(
+        (New-CcNativeEvent 'session.start' @{ sessionId = $ccNativeSid }),
+        (New-CcNativeEvent 'subagent.started' @{ agentName = 'compliance-checker'; agentType = 'compliance-checker' } $ccNativeAgent),
+        (New-CcNativeEvent 'tool.execution_start' @{ toolCallId = 'checker-read'; toolName = 'view'
+            arguments = @{ path = 'C:\fixture\.github\af-env.conf' } } $ccNativeAgent),
+        (New-CcNativeEvent 'hook.start' @{ hookInvocationId = 'checker-stop'; hookType = 'subagentStop'
+            input = @{ sessionId = $ccNativeSid; agentId = $ccNativeAgent; agentName = 'compliance-checker'
+                response = $ccNativeResponse; stop_hook_active = $false } })
+    )
+    [IO.File]::WriteAllText($ccNativeEvents, ($ccIncompleteLines -join "`n") + "`n", (New-Object Text.UTF8Encoding $false))
+    $ccIncomplete = Invoke-CcStop $ccNativePayload
+    Assert-True "an incomplete native tool event is unmeasurable, not a false block" `
+        ($ccIncomplete -notmatch '"decision":\s*"block"' -and $ccIncomplete -match 'not measurable') "got: $ccIncomplete" -Subject $ccIncomplete
+
+    $ccMismatchedLines = @(
+        (New-CcNativeEvent 'session.start' @{ sessionId = $ccNativeSid }),
+        (New-CcNativeEvent 'subagent.started' @{ agentName = 'compliance-checker'; agentType = 'compliance-checker' } $ccNativeAgent),
+        (New-CcNativeEvent 'tool.execution_start' @{ toolCallId = 'checker-read'; toolName = 'view'
+            arguments = @{ path = 'C:\fixture\.github\af-env.conf' } } $ccNativeAgent),
+        (New-CcNativeEvent 'tool.execution_complete' @{ toolCallId = 'different-call'; success = $true } $ccNativeAgent),
+        (New-CcNativeEvent 'hook.start' @{ hookInvocationId = 'checker-stop'; hookType = 'subagentStop'
+            input = @{ sessionId = $ccNativeSid; agentId = $ccNativeAgent; agentName = 'compliance-checker'
+                response = $ccNativeResponse; stop_hook_active = $false } })
+    )
+    [IO.File]::WriteAllText($ccNativeEvents, ($ccMismatchedLines -join "`n") + "`n", (New-Object Text.UTF8Encoding $false))
+    $ccMismatched = Invoke-CcStop $ccNativePayload
+    Assert-True "a mismatched native toolCallId is unmeasurable, not a false block" `
+        ($ccMismatched -notmatch '"decision":\s*"block"' -and $ccMismatched -match 'not measurable') `
+        "got: $ccMismatched" -Subject $ccMismatched
+
+    $ccForeignSessionLines = @(
+        (New-CcNativeEvent 'session.start' @{ sessionId = 'different-session' }),
+        (New-CcNativeEvent 'subagent.started' @{ agentName = 'compliance-checker'; agentType = 'compliance-checker' } $ccNativeAgent),
+        (New-CcNativeEvent 'tool.execution_start' @{ toolCallId = 'checker-read'; toolName = 'view'
+            arguments = @{ path = 'C:\fixture\.github\af-env.conf' } } $ccNativeAgent),
+        (New-CcNativeEvent 'tool.execution_complete' @{ toolCallId = 'checker-read'; success = $true } $ccNativeAgent),
+        (New-CcNativeEvent 'hook.start' @{ hookInvocationId = 'checker-stop'; hookType = 'subagentStop'
+            input = @{ sessionId = $ccNativeSid; agentId = $ccNativeAgent; agentName = 'compliance-checker'
+                response = $ccNativeResponse; stop_hook_active = $false } })
+    )
+    [IO.File]::WriteAllText($ccNativeEvents, ($ccForeignSessionLines -join "`n") + "`n", (New-Object Text.UTF8Encoding $false))
+    $ccForeignSession = Invoke-CcStop $ccNativePayload
+    Assert-True "a foreign session header makes the native read evidence unmeasurable" `
+        ($ccForeignSession -notmatch '"decision":\s*"block"' -and $ccForeignSession -match 'not measurable') `
+        "got: $ccForeignSession" -Subject $ccForeignSession
+}
+finally {
+    if ($null -eq $ccPreviousEventsRoot) { Remove-Item Env:AF_SESSION_EVENTS_ROOT -ErrorAction SilentlyContinue }
+    else { $env:AF_SESSION_EVENTS_ROOT = $ccPreviousEventsRoot }
+    if (Test-Path $ccNativeBase) { Remove-Item -LiteralPath $ccNativeBase -Recurse -Force }
+    if ($ccMissingNativeBase -and (Test-Path $ccMissingNativeBase)) {
+        Remove-Item -LiteralPath $ccMissingNativeBase -Recurse -Force
+    }
+}
 
 Write-Output ""
 
