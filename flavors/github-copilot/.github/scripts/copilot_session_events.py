@@ -134,9 +134,7 @@ def _checker_window(
     return events[starts[0] + 1 : stops[0]]
 
 
-def _checker_tool_events(
-    events: list[dict[str, Any]], agent_id: str
-) -> Iterator[tuple[str, str, dict[str, Any]]]:
+def _checker_tool_events(events: list[dict[str, Any]], agent_id: str) -> Iterator[tuple[str, str, dict[str, Any]]]:
     for event in events:
         event_type = event.get("type")
         if event_type not in {"tool.execution_start", "tool.execution_complete"}:
@@ -169,9 +167,7 @@ def _checker_read_start(data: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     return tool_name, arguments
 
 
-def _checker_completed_read(
-    started: tuple[str, dict[str, Any]] | None, success: object
-) -> tuple[bool, str]:
+def _checker_completed_read(started: tuple[str, dict[str, Any]] | None, success: object) -> tuple[bool, str]:
     if started is None or not isinstance(success, bool):
         raise ValueError("checker_tool_completion_unmatched")
     tool_name, arguments = started
