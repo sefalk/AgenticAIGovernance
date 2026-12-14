@@ -10,6 +10,7 @@ import os
 import re
 import sqlite3
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,8 @@ SCHEMA_VERSION = 1
 ROOT_MESSAGES_VERSION = "1"
 NESTED_HOOKS_VERSION = "1"
 UNIT = "nano-AIU"
+CHECKER_READ_TOOLS = frozenset({"read_file", "readFile", "view"})
+CHECKER_EVENT_TAIL_BYTES = 8 * 1024 * 1024
 DECISIONS = {
     "decision": frozenset({"allow", "approve", "block", "continue", "deny", "ask"}),
     "permissionDecision": frozenset({"allow", "deny", "ask"}),
@@ -46,6 +49,152 @@ def session_events_path(payload: dict[str, Any]) -> Path | None:
     root = os.environ.get("AF_SESSION_EVENTS_ROOT")
     state_root = Path(root) if root else Path.home() / ".copilot" / "session-state"
     return state_root / session_id / "events.jsonl"
+
+
+def checker_read_evidence(
+    events_file: Path,
+    session_id: str,
+    agent_id: str,
+    response: str,
+    max_tail_bytes: int = CHECKER_EVENT_TAIL_BYTES,
+) -> tuple[int, list[str]]:
+    """Return successful checker read calls and their paths from an exact session."""
+    if not SESSION_ID.fullmatch(session_id) or not agent_id or not response:
+        raise ValueError("checker_identity_missing")
+    if events_file.name != "events.jsonl" or events_file.parent.name != session_id:
+        raise ValueError("event_path_session_mismatch")
+    if max_tail_bytes < 1:
+        raise ValueError("invalid_event_tail_limit")
+    if not events_file.is_file():
+        raise FileNotFoundError("session_events_missing")
+
+    events = _checker_events(events_file, session_id, max_tail_bytes)
+    window = _checker_window(events, session_id, agent_id, response)
+    return _checker_reads(window, agent_id)
+
+
+def _event_object(raw: bytes, error_message: str) -> dict[str, Any]:
+    try:
+        event = json.loads(raw.decode("utf-8-sig"))
+    except (UnicodeDecodeError, ValueError) as error:
+        raise ValueError(error_message) from error
+    if not isinstance(event, dict):
+        raise ValueError(error_message)
+    return event
+
+
+def _verify_checker_session(raw: bytes, session_id: str) -> None:
+    first = _event_object(raw, "session_start_unreadable")
+    data = first.get("data")
+    if first.get("type") != "session.start" or not isinstance(data, dict) or data.get("sessionId") != session_id:
+        raise ValueError("foreign_session")
+
+
+def _checker_events(events_file: Path, session_id: str, max_tail_bytes: int) -> list[dict[str, Any]]:
+    size = events_file.stat().st_size
+    with events_file.open("rb") as source:
+        _verify_checker_session(source.readline(), session_id)
+        source.seek(0)
+        if size > max_tail_bytes:
+            source.seek(size - max_tail_bytes - 1)
+            if source.read(1) != b"\n":
+                source.readline(max_tail_bytes)
+        tail = source.read(max(0, size - source.tell()))
+    if not tail or not tail.endswith(b"\n"):
+        raise ValueError("event_tail_incomplete")
+    return [_event_object(raw, "event_tail_unreadable") for raw in tail.split(b"\n")[:-1]]
+
+
+def _is_checker_stop(event: dict[str, Any], expected: dict[str, str]) -> bool:
+    data = event.get("data")
+    if event.get("type") != "hook.start" or not isinstance(data, dict) or data.get("hookType") != "subagentStop":
+        return False
+    hook_input = data.get("input")
+    return isinstance(hook_input, dict) and all(hook_input.get(key) == value for key, value in expected.items())
+
+
+def _is_checker_start(event: dict[str, Any], agent_id: str) -> bool:
+    data = event.get("data")
+    return (
+        event.get("type") == "subagent.started"
+        and event.get("agentId") == agent_id
+        and isinstance(data, dict)
+        and data.get("agentName") == "compliance-checker"
+    )
+
+
+def _checker_window(
+    events: list[dict[str, Any]], session_id: str, agent_id: str, response: str
+) -> list[dict[str, Any]]:
+    starts = [index for index, event in enumerate(events) if _is_checker_start(event, agent_id)]
+    expected = {"sessionId": session_id, "agentId": agent_id, "agentName": "compliance-checker", "response": response}
+    stops = [index for index, event in enumerate(events) if _is_checker_stop(event, expected)]
+    if len(starts) != 1 or len(stops) != 1 or starts[0] >= stops[0]:
+        raise ValueError("checker_boundary_missing_or_ambiguous")
+    return events[starts[0] + 1 : stops[0]]
+
+
+def _checker_tool_events(events: list[dict[str, Any]], agent_id: str) -> Iterator[tuple[str, str, dict[str, Any]]]:
+    for event in events:
+        event_type = event.get("type")
+        if event_type not in {"tool.execution_start", "tool.execution_complete"}:
+            continue
+        owner = event.get("agentId")
+        if not isinstance(owner, str) or not owner:
+            # Untagged root calls can interleave with checker calls; ownership is not provable.
+            raise ValueError("checker_tool_agent_missing")
+        if owner != agent_id:
+            continue
+        call_id, data = _checker_tool_data(event)
+        yield event_type, call_id, data
+
+
+def _checker_tool_data(event: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    data = event.get("data")
+    if not isinstance(data, dict):
+        raise ValueError("checker_tool_event_unreadable")
+    call_id = data.get("toolCallId")
+    if not isinstance(call_id, str) or not call_id:
+        raise ValueError("checker_tool_call_id_missing")
+    return call_id, data
+
+
+def _checker_read_start(data: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    tool_name = data.get("toolName")
+    arguments = data.get("arguments")
+    if not isinstance(tool_name, str) or not isinstance(arguments, dict):
+        raise ValueError("checker_tool_start_ambiguous")
+    return tool_name, arguments
+
+
+def _checker_completed_read(started: tuple[str, dict[str, Any]] | None, success: object) -> tuple[bool, str]:
+    if started is None or not isinstance(success, bool):
+        raise ValueError("checker_tool_completion_unmatched")
+    tool_name, arguments = started
+    if tool_name not in CHECKER_READ_TOOLS or not success:
+        return False, ""
+    path = arguments.get("path") or arguments.get("filePath") or arguments.get("file_path")
+    return True, path if isinstance(path, str) else ""
+
+
+def _checker_reads(events: list[dict[str, Any]], agent_id: str) -> tuple[int, list[str]]:
+    pending: dict[str, tuple[str, dict[str, Any]]] = {}
+    read_count = 0
+    read_paths: set[str] = set()
+    for event_type, call_id, data in _checker_tool_events(events, agent_id):
+        if event_type == "tool.execution_start":
+            if call_id in pending:
+                raise ValueError("checker_tool_start_ambiguous")
+            pending[call_id] = _checker_read_start(data)
+            continue
+
+        is_read, path = _checker_completed_read(pending.pop(call_id, None), data.get("success"))
+        read_count += int(is_read)
+        if path:
+            read_paths.add(path)
+    if pending:
+        raise ValueError("checker_tool_events_incomplete")
+    return read_count, sorted(read_paths)
 
 
 def _event_key(event: dict[str, Any], raw: bytes) -> str:
