@@ -307,7 +307,7 @@ def verdict(payload: dict, mode: str = "") -> str:
 
 def main() -> int:
     try:
-        payload = json.loads(sys.stdin.read() or "{}")
+        payload = json.loads(sys.stdin.buffer.read().decode("utf-8-sig") or "{}")
     except ValueError:
         payload = {}
     mode = sys.argv[1] if len(sys.argv) > 1 else ""

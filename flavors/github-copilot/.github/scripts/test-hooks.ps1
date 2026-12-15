@@ -292,6 +292,7 @@ $script:errors = @()
 
 function Invoke-HookScript {
     param([string]$HookPath, [string]$JsonInput, [string[]]$HookArguments = @())
+    $OutputEncoding = New-Object Text.UTF8Encoding $false
     $output = $JsonInput | powershell -NoProfile -ExecutionPolicy Bypass -File $HookPath @HookArguments 2>&1
     $exitCode = $LASTEXITCODE
     return @{ Output = ($output | Out-String).Trim(); ExitCode = $exitCode }
@@ -4526,6 +4527,23 @@ try {
     $ccNativeRead = (Invoke-HookScript $ccHookPath $ccNativePayload @('-Mode', 'native-only')).Output
     Assert-True "native SubagentStop accepts a successful view read for the same checker" `
         ($ccNativeRead -notmatch '"decision":\s*"block"' -and $ccNativeRead -match 'read check PASS') "got: $ccNativeRead" -Subject $ccNativeRead
+    $ccUnicodeInput = $ccNativeInput.Clone()
+    $ccUnicodeInput.response = "$ccNativeResponse $([char]0x2014) verified."
+    $ccUnicodeStop = $ccNativeLines[-1] | ConvertFrom-Json
+    $ccUnicodeStop.data.input.response = $ccUnicodeInput.response
+    $ccUnicodeLines = @($ccNativeLines[0..3]) + ($ccUnicodeStop | ConvertTo-Json -Compress -Depth 12)
+    [IO.File]::WriteAllText($ccNativeEvents, ($ccUnicodeLines -join "`n") + "`n", (New-Object Text.UTF8Encoding $false))
+    $ccPreviousIoEncoding = $env:PYTHONIOENCODING
+    try {
+        $env:PYTHONIOENCODING = 'cp1252'
+        $ccUnicodeResult = (Invoke-HookScript $ccHookPath ($ccUnicodeInput | ConvertTo-Json -Compress) @('-Mode', 'native-only')).Output |
+            ConvertFrom-Json
+    }
+    finally { $env:PYTHONIOENCODING = $ccPreviousIoEncoding }
+    Assert-True "the native hook preserves UTF-8 response text and can match it to the recorded stop" `
+        ($ccUnicodeResult.modifiedResponse -ceq "$($ccUnicodeInput.response)`n`ncompliance-checker:Stop -- read check PASS") `
+        "got: $($ccUnicodeResult | ConvertTo-Json -Compress)"
+    [IO.File]::WriteAllText($ccNativeEvents, ($ccNativeLines -join "`n") + "`n", (New-Object Text.UTF8Encoding $false))
     foreach ($ccIdentity in @(
         @{ agentName = 'documenter'; agentType = 'documenter' },
         @{ agentName = 'compliance-checker'; agentType = 'documenter' },
