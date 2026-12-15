@@ -237,9 +237,7 @@ def _block_reason(names: list[str]) -> str:
 
 def native_verdict(payload: dict) -> str:
     """The hook's JSON output for one Copilot-harness SubagentStop payload."""
-    identities = [
-        payload[key] for key in ("agentName", "agentType", "agent_name", "agent_type") if key in payload
-    ]
+    identities = [payload[key] for key in ("agentName", "agentType", "agent_name", "agent_type") if key in payload]
     if not identities or any(identity != "compliance-checker" for identity in identities):
         return "{}"
     response = _native_field(payload, NATIVE_RESPONSE)
