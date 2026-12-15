@@ -22,6 +22,13 @@ NESTED_HOOKS_VERSION = "1"
 UNIT = "nano-AIU"
 CHECKER_READ_TOOLS = frozenset({"read_file", "readFile", "view"})
 CHECKER_EVENT_TAIL_BYTES = 8 * 1024 * 1024
+# A subagentStop record may carry the camelCase or the VS Code compatible input.
+STOP_FIELD_ALIASES = {
+    "sessionId": ("sessionId", "session_id"),
+    "agentId": ("agentId", "agent_id"),
+    "agentName": ("agentName", "agent_name"),
+    "response": ("response", "last_assistant_message"),
+}
 DECISIONS = {
     "decision": frozenset({"allow", "approve", "block", "continue", "deny", "ask"}),
     "permissionDecision": frozenset({"allow", "deny", "ask"}),
@@ -51,14 +58,19 @@ def session_events_path(payload: dict[str, Any]) -> Path | None:
     return state_root / session_id / "events.jsonl"
 
 
-def checker_read_evidence(
+def checker_stop_evidence(
     events_file: Path,
     session_id: str,
     agent_id: str,
     response: str,
     max_tail_bytes: int = CHECKER_EVENT_TAIL_BYTES,
-) -> tuple[int, list[str]]:
-    """Return successful checker read calls and their paths from an exact session."""
+) -> tuple[int, list[str], int]:
+    """Return successful checker reads, their paths and the checker's earlier stops.
+
+    Earlier stops are ``subagentStop`` hook starts for the same checker inside
+    its window, before the current stop: each one is a stop the host already
+    turned into another turn, so callers can bound re-blocking.
+    """
     if not SESSION_ID.fullmatch(session_id) or not agent_id or not response:
         raise ValueError("checker_identity_missing")
     if events_file.name != "events.jsonl" or events_file.parent.name != session_id:
@@ -70,7 +82,8 @@ def checker_read_evidence(
 
     events = _checker_events(events_file, session_id, max_tail_bytes)
     window = _checker_window(events, session_id, agent_id, response)
-    return _checker_reads(window, agent_id)
+    read_count, read_paths = _checker_reads(window, agent_id)
+    return read_count, read_paths, _earlier_checker_stops(window, session_id, agent_id)
 
 
 def _event_object(raw: bytes, error_message: str) -> dict[str, Any]:
@@ -105,12 +118,41 @@ def _checker_events(events_file: Path, session_id: str, max_tail_bytes: int) -> 
     return [_event_object(raw, "event_tail_unreadable") for raw in tail.split(b"\n")[:-1]]
 
 
-def _is_checker_stop(event: dict[str, Any], expected: dict[str, str]) -> bool:
+def _checker_stop_input(event: dict[str, Any]) -> dict[str, Any] | None:
     data = event.get("data")
     if event.get("type") != "hook.start" or not isinstance(data, dict) or data.get("hookType") != "subagentStop":
-        return False
+        return None
     hook_input = data.get("input")
-    return isinstance(hook_input, dict) and all(hook_input.get(key) == value for key, value in expected.items())
+    return hook_input if isinstance(hook_input, dict) else None
+
+
+def _stop_field(hook_input: dict[str, Any], key: str) -> object:
+    """One identity value across the camelCase and VS Code compatible spellings.
+
+    Two spellings that disagree identify nothing, so they never match.
+    """
+    values = [hook_input[alias] for alias in STOP_FIELD_ALIASES[key] if alias in hook_input]
+    if not values or any(value != values[0] for value in values):
+        return None
+    return values[0]
+
+
+def _is_checker_stop(event: dict[str, Any], expected: dict[str, str]) -> bool:
+    hook_input = _checker_stop_input(event)
+    return hook_input is not None and all(_stop_field(hook_input, key) == value for key, value in expected.items())
+
+
+def _earlier_checker_stops(window: list[dict[str, Any]], session_id: str, agent_id: str) -> int:
+    # The window ends before the current stop, and a second stop with the
+    # current text already makes the window ambiguous, so every remaining
+    # stop of this checker -- with any or no recorded text -- is an earlier one.
+    return sum(
+        1
+        for event in window
+        if (hook_input := _checker_stop_input(event)) is not None
+        and _stop_field(hook_input, "sessionId") == session_id
+        and _stop_field(hook_input, "agentId") == agent_id
+    )
 
 
 def _is_checker_start(event: dict[str, Any], agent_id: str) -> bool:

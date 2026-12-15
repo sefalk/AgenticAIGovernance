@@ -4602,6 +4602,153 @@ try {
     Assert-True "a foreign session header makes the native read evidence unmeasurable" `
         ($ccForeignSession -notmatch '"decision":\s*"block"' -and $ccForeignSession -match 'not measurable') `
         "got: $ccForeignSession" -Subject $ccForeignSession
+
+    # Native output contract (#587): Copilot ignores `systemMessage` and nested
+    # `hookSpecificOutput` on subagentStop, so a native verdict must use the
+    # documented top-level fields: `decision`/`reason` to block, and
+    # `modifiedResponse` (original result plus verdict line) otherwise.
+    function ConvertFrom-CcOutput([string]$Text) {
+        try { return ($Text | ConvertFrom-Json) } catch { return $null }
+    }
+    function Get-CcField($Object, [string]$Name) {
+        if ($null -eq $Object) { return $null }
+        $property = $Object.PSObject.Properties[$Name]
+        if ($property) { return $property.Value }
+        return $null
+    }
+    function Test-CcNativeNote($Json, [string]$Original, [string]$Pattern) {
+        $modified = Get-CcField $Json 'modifiedResponse'
+        return ($null -eq (Get-CcField $Json 'decision') -and $modified -is [string] -and
+            $modified.StartsWith($Original) -and $modified.Length -gt $Original.Length -and
+            $modified.Substring($Original.Length) -match $Pattern)
+    }
+    function Copy-CcPayload($Source) {
+        $copy = [ordered]@{}
+        foreach ($key in $Source.Keys) { $copy[$key] = $Source[$key] }
+        return $copy
+    }
+    $ccSnakePayload = [ordered]@{
+        hook_event_name = 'SubagentStop'
+        session_id = $ccNativeSid
+        agent_id = $ccNativeAgent
+        agent_type = 'compliance-checker'
+        agent_name = 'compliance-checker'
+        last_assistant_message = $ccNativeResponse
+        stop_reason = 'end_turn'
+    }
+
+    [IO.File]::WriteAllText($ccNativeEvents, ($ccNativeLines -join "`n") + "`n", (New-Object Text.UTF8Encoding $false))
+    $ccCamelPass = ConvertFrom-CcOutput (Invoke-CcStop $ccNativePayload)
+    Assert-True "native camelCase PASS reaches the parent through modifiedResponse with the result preserved" `
+        (Test-CcNativeNote $ccCamelPass $ccNativeResponse 'compliance-checker:Stop -- read check PASS') `
+        "got: $($ccCamelPass | ConvertTo-Json -Compress)"
+
+    $ccSnakePass = ConvertFrom-CcOutput (Invoke-CcStop ($ccSnakePayload | ConvertTo-Json -Compress))
+    Assert-True "native last_assistant_message PASS is judged from the event store, not a Local debug log" `
+        (Test-CcNativeNote $ccSnakePass $ccNativeResponse 'compliance-checker:Stop -- read check PASS') `
+        "got: $($ccSnakePass | ConvertTo-Json -Compress)"
+
+    $ccSnakeRecorded = @($ccNativeLines[0..3]) + (New-CcNativeEvent 'hook.start' @{ hookInvocationId = 'checker-stop'; hookType = 'subagentStop'
+        input = @{ session_id = $ccNativeSid; agent_id = $ccNativeAgent; agent_name = 'compliance-checker'
+            last_assistant_message = $ccNativeResponse } })
+    [IO.File]::WriteAllText($ccNativeEvents, ($ccSnakeRecorded -join "`n") + "`n", (New-Object Text.UTF8Encoding $false))
+    $ccSnakeRecordedPass = ConvertFrom-CcOutput (Invoke-CcStop ($ccSnakePayload | ConvertTo-Json -Compress))
+    Assert-True "a snake_case hook.start record identifies the same checker stop" `
+        (Test-CcNativeNote $ccSnakeRecordedPass $ccNativeResponse 'read check PASS') `
+        "got: $($ccSnakeRecordedPass | ConvertTo-Json -Compress)"
+
+    [IO.File]::WriteAllText($ccNativeEvents, ($ccForeignReadLines -join "`n") + "`n", (New-Object Text.UTF8Encoding $false))
+    foreach ($ccDialect in @(@{ Name = 'camelCase'; Json = $ccNativePayload }, @{ Name = 'last_assistant_message'; Json = ($ccSnakePayload | ConvertTo-Json -Compress) })) {
+        $ccBlock = ConvertFrom-CcOutput (Invoke-CcStop $ccDialect.Json)
+        Assert-True "native $($ccDialect.Name) block uses top-level decision and reason" `
+            ((Get-CcField $ccBlock 'decision') -eq 'block' -and (Get-CcField $ccBlock 'reason') -match 'af-env\.conf' -and
+             $null -eq (Get-CcField $ccBlock 'hookSpecificOutput') -and $null -eq (Get-CcField $ccBlock 'modifiedResponse')) `
+            "got: $($ccBlock | ConvertTo-Json -Compress)"
+    }
+
+    $ccRetryPayload = Copy-CcPayload $ccSnakePayload
+    $ccRetryPayload.stop_hook_active = $true
+    $ccRetryFlag = ConvertFrom-CcOutput (Invoke-CcStop ($ccRetryPayload | ConvertTo-Json -Compress))
+    Assert-True "a native retry flagged by stop_hook_active is not re-blocked and is not a PASS" `
+        ((Test-CcNativeNote $ccRetryFlag $ccNativeResponse 'not re-blocked') -and
+         (Get-CcField $ccRetryFlag 'modifiedResponse') -notmatch 'read check PASS') `
+        "got: $($ccRetryFlag | ConvertTo-Json -Compress)"
+
+    $ccRetryInputs = @(
+        @{ Name = 'with its own text'; Input = @{ sessionId = $ccNativeSid; agentId = $ccNativeAgent; agentName = 'compliance-checker'
+            response = 'First draft (.github/af-env.conf:12).' } },
+        @{ Name = 'without recorded text'; Input = @{ session_id = $ccNativeSid; agent_id = $ccNativeAgent; agent_name = 'compliance-checker' } }
+    )
+    foreach ($ccRetryInput in $ccRetryInputs) {
+        $ccRetryLines = @(
+            $ccNativeLines[0],
+            $ccNativeLines[1],
+            (New-CcNativeEvent 'hook.start' @{ hookInvocationId = 'checker-stop-1'; hookType = 'subagentStop'; input = $ccRetryInput.Input }),
+            $ccNativeLines[-1]
+        )
+        [IO.File]::WriteAllText($ccNativeEvents, ($ccRetryLines -join "`n") + "`n", (New-Object Text.UTF8Encoding $false))
+        $ccRetryStore = ConvertFrom-CcOutput (Invoke-CcStop $ccNativePayload)
+        Assert-True "a native checker already stopped once ($($ccRetryInput.Name)) is not re-blocked; its unread citation is reported, not passed" `
+            ((Test-CcNativeNote $ccRetryStore $ccNativeResponse 'FAIL.*not re-blocked') -and
+             (Get-CcField $ccRetryStore 'modifiedResponse') -notmatch 'read check PASS') `
+            "got: $($ccRetryStore | ConvertTo-Json -Compress)"
+    }
+
+    $ccMissingSnake = Copy-CcPayload $ccSnakePayload
+    $ccMissingSnake.session_id = 'missing-native-session'
+    $ccUnmeasured = ConvertFrom-CcOutput (Invoke-CcStop ($ccMissingSnake | ConvertTo-Json -Compress))
+    Assert-True "native evidence that is missing is not measurable, reported through modifiedResponse" `
+        ((Test-CcNativeNote $ccUnmeasured $ccNativeResponse 'not measurable') -and
+         (Get-CcField $ccUnmeasured 'modifiedResponse') -notmatch 'read check PASS') `
+        "got: $($ccUnmeasured | ConvertTo-Json -Compress)"
+
+    [IO.File]::WriteAllText($ccNativeEvents, ($ccNativeLines -join "`n") + "`n", (New-Object Text.UTF8Encoding $false))
+    $ccOtherIdentity = Copy-CcPayload $ccSnakePayload
+    $ccOtherIdentity.agent_id = 'another-checker-agent'
+    $ccWrongAgent = ConvertFrom-CcOutput (Invoke-CcStop ($ccOtherIdentity | ConvertTo-Json -Compress))
+    Assert-True "a native stop whose agent identity is not in the event store is not measurable, not a PASS" `
+        ((Test-CcNativeNote $ccWrongAgent $ccNativeResponse 'not measurable') -and
+         (Get-CcField $ccWrongAgent 'modifiedResponse') -notmatch 'read check PASS') `
+        "got: $($ccWrongAgent | ConvertTo-Json -Compress)"
+
+    $ccUnrecordedText = Copy-CcPayload $ccSnakePayload
+    $ccUnrecordedText.last_assistant_message = 'A final text the host never recorded for this stop.'
+    $ccUnrecorded = ConvertFrom-CcOutput (Invoke-CcStop ($ccUnrecordedText | ConvertTo-Json -Compress))
+    Assert-True "a native stop whose agreed text differs from the recorded stop is not measurable, not a PASS" `
+        ((Test-CcNativeNote $ccUnrecorded $ccUnrecordedText.last_assistant_message 'not measurable') -and
+         (Get-CcField $ccUnrecorded 'modifiedResponse') -notmatch 'read check PASS') `
+        "got: $($ccUnrecorded | ConvertTo-Json -Compress)"
+
+    $ccMixed = Copy-CcPayload $ccSnakePayload
+    $ccMixed.agentId = 'another-checker-agent'
+    $ccMixedOut = Invoke-CcStop ($ccMixed | ConvertTo-Json -Compress)
+    Assert-True "conflicting camelCase and snake_case identities are not measurable, never a PASS" `
+        ($ccMixedOut -match 'not measurable' -and $ccMixedOut -notmatch 'read check PASS' -and $ccMixedOut -notmatch '"decision"') `
+        "got: $ccMixedOut" -Subject $ccMixedOut
+
+    $ccTwoTexts = Copy-CcPayload $ccSnakePayload
+    $ccTwoTexts.response = 'A different final text.'
+    $ccTwoTextsOut = Invoke-CcStop ($ccTwoTexts | ConvertTo-Json -Compress)
+    Assert-True "two different native response texts are not measurable, never a PASS" `
+        ($ccTwoTextsOut -match 'not measurable' -and $ccTwoTextsOut -notmatch 'read check PASS' -and $ccTwoTextsOut -notmatch '"decision"') `
+        "got: $ccTwoTextsOut" -Subject $ccTwoTextsOut
+
+    $ccNoText = Copy-CcPayload $ccSnakePayload
+    $ccNoText.last_assistant_message = ''
+    $ccNoTextJson = ConvertFrom-CcOutput (Invoke-CcStop ($ccNoText | ConvertTo-Json -Compress))
+    Assert-True "a native stop without response text is not measurable and does not replace the result" `
+        ($null -eq (Get-CcField $ccNoTextJson 'modifiedResponse') -and $null -eq (Get-CcField $ccNoTextJson 'decision') -and
+         ($ccNoTextJson | ConvertTo-Json -Compress) -match 'not measurable') `
+        "got: $($ccNoTextJson | ConvertTo-Json -Compress)"
+
+    $ccLocalPassJson = ConvertFrom-CcOutput $ccRead
+    $ccLocalBlockJson = ConvertFrom-CcOutput $ccNoRead
+    Assert-True "Local output stays unchanged: systemMessage PASS and nested Stop block, no native fields" `
+        ((Get-CcField $ccLocalPassJson 'systemMessage') -match 'read check PASS' -and
+         $null -eq (Get-CcField $ccLocalPassJson 'modifiedResponse') -and
+         $ccLocalBlockJson.hookSpecificOutput.decision -eq 'block' -and $ccLocalBlockJson.hookSpecificOutput.hookEventName -eq 'Stop' -and
+         $null -eq (Get-CcField $ccLocalBlockJson 'decision')) `
+        "pass: $ccRead block: $ccNoRead"
 }
 finally {
     if ($null -eq $ccPreviousEventsRoot) { Remove-Item Env:AF_SESSION_EVENTS_ROOT -ErrorAction SilentlyContinue }
