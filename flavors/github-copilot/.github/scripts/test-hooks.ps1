@@ -4536,8 +4536,24 @@ try {
     $ccPreviousIoEncoding = $env:PYTHONIOENCODING
     try {
         $env:PYTHONIOENCODING = 'cp1252'
-        $ccUnicodeResult = (Invoke-HookScript $ccHookPath ($ccUnicodeInput | ConvertTo-Json -Compress) @('-Mode', 'native-only')).Output |
-            ConvertFrom-Json
+        # The host writes UTF-8 bytes to stdin. A PowerShell pipe would re-encode
+        # them first (5.1 ignores a function-scoped $OutputEncoding), so write
+        # the bytes directly; the hook's ASCII-escaped JSON output is unaffected.
+        $ccUnicodeStart = New-Object System.Diagnostics.ProcessStartInfo 'powershell.exe'
+        $ccUnicodeStart.Arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Mode native-only' -f $ccHookPath
+        $ccUnicodeStart.UseShellExecute = $false
+        $ccUnicodeStart.RedirectStandardInput = $true
+        $ccUnicodeStart.RedirectStandardOutput = $true
+        $ccUnicodeStart.RedirectStandardError = $true
+        $ccUnicodeProcess = [System.Diagnostics.Process]::Start($ccUnicodeStart)
+        $ccUnicodeErr = $ccUnicodeProcess.StandardError.ReadToEndAsync()
+        $ccUnicodeBytes = (New-Object Text.UTF8Encoding $false).GetBytes(($ccUnicodeInput | ConvertTo-Json -Compress))
+        $ccUnicodeProcess.StandardInput.BaseStream.Write($ccUnicodeBytes, 0, $ccUnicodeBytes.Length)
+        $ccUnicodeProcess.StandardInput.Close()
+        $ccUnicodeOut = $ccUnicodeProcess.StandardOutput.ReadToEnd()
+        $ccUnicodeProcess.WaitForExit()
+        $null = $ccUnicodeErr.Result
+        $ccUnicodeResult = $ccUnicodeOut.Trim() | ConvertFrom-Json
     }
     finally { $env:PYTHONIOENCODING = $ccPreviousIoEncoding }
     Assert-True "the native hook preserves UTF-8 response text and can match it to the recorded stop" `
