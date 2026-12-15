@@ -29,6 +29,7 @@
     "test-hook-declarations.ps1": 30,
     "test-hooks-integration.ps1": 30,
     "test-hooks.ps1": 1400,
+    "test-block-dangerous-format.ps1": 30,
     "test-large-file-guard.ps1": 40,
     "test-long-line-guard.ps1": 30,
     "test-lint-gate.ps1": 360,

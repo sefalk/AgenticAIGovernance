@@ -123,6 +123,10 @@
       ".github/hooks/**",
       ".github/af-env.conf"
     ],
+    "test-block-dangerous-format.ps1": [
+      ".github/hooks/scripts/_common.ps1",
+      ".github/hooks/scripts/block-dangerous.ps1"
+    ],
     "test-work-item-owner.ps1": [
       ".github/hooks/scripts/work-item-owner.py",
       ".github/hooks/scripts/block-dangerous.ps1",

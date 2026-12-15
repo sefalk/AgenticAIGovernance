@@ -10,8 +10,8 @@ tools:
 hooks:
   SubagentStop:
     - type: command
-      command: 'bash .github/hooks/scripts/compliance-checker-stop.sh'
-      windows: 'powershell -ExecutionPolicy Bypass -File .github/hooks/scripts/compliance-checker-stop.ps1'
+      command: 'bash .github/hooks/scripts/compliance-checker-stop.sh --local-only'
+      windows: 'powershell -ExecutionPolicy Bypass -File .github/hooks/scripts/compliance-checker-stop.ps1 -Mode local-only'
       timeout: 30
 ---
 
