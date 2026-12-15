@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "hooks": {
+    "subagentStop": [
+      {
+        "type": "command",
+        "matcher": "compliance-checker",
+        "bash": "bash .github/hooks/scripts/compliance-checker-stop.sh --native-only",
+        "powershell": "powershell -ExecutionPolicy Bypass -File .github/hooks/scripts/compliance-checker-stop.ps1 -Mode native-only",
+        "timeoutSec": 30
+      }
+    ]
+  }
+}

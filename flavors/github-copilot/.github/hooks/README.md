@@ -628,6 +628,17 @@ pass/fail gate with summary output.
 **Graceful fallback:** If pytest is not installed or `tests/` doesn't exist,
 reports "skipped" instead of failing.
 
+### `compliance-checker.json` — Copilot checker stop
+
+The Copilot host did not execute task-subagent frontmatter hooks in the
+#587 probe. This version-1 workspace `subagentStop` registration runs only
+the compliance checker gate. The script independently checks the agent name
+or type and returns `{}` on unrelated or conflicting identities; it does not
+rely on the host honoring `matcher`. This does not enable the #586 dispatcher.
+Copilot non-blocking verdicts preserve the original result and append the
+verdict via `modifiedResponse`. The existing Local frontmatter hook accepts
+only Local payloads, so the two registrations cannot both judge one stop.
+
 ### `quality-gates.json.template` — Example Hooks (reference)
 
 Template showing example hook patterns. The PostToolUse and Stop hooks are

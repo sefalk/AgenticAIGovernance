@@ -291,8 +291,8 @@ $script:failed = 0
 $script:errors = @()
 
 function Invoke-HookScript {
-    param([string]$HookPath, [string]$JsonInput)
-    $output = $JsonInput | powershell -NoProfile -ExecutionPolicy Bypass -File $HookPath 2>&1
+    param([string]$HookPath, [string]$JsonInput, [string[]]$HookArguments = @())
+    $output = $JsonInput | powershell -NoProfile -ExecutionPolicy Bypass -File $HookPath @HookArguments 2>&1
     $exitCode = $LASTEXITCODE
     return @{ Output = ($output | Out-String).Trim(); ExitCode = $exitCode }
 }
@@ -4503,21 +4503,56 @@ try {
                 response = $ccNativeResponse; stop_hook_active = $false } })
     )
     [IO.File]::WriteAllText($ccNativeEvents, ($ccNativeLines -join "`n") + "`n", (New-Object Text.UTF8Encoding $false))
-    $ccNativePayload = @{
+    # Shape from a live Copilot subagentStop; only synthetic values and no host paths.
+    $ccNativeInput = @{
         sessionId = $ccNativeSid
         agentId = $ccNativeAgent
+        agentName = 'compliance-checker'
+        agentType = 'compliance-checker'
+        stopReason = 'end_turn'
         response = $ccNativeResponse
         stop_hook_active = $false
-    } | ConvertTo-Json -Compress
-    $ccNativeRead = Invoke-CcStop $ccNativePayload
+    }
+    $ccNativePayload = $ccNativeInput | ConvertTo-Json -Compress
+    $ccWorkspace = Get-Content (Join-Path $githubDir 'hooks/compliance-checker.json') -Raw | ConvertFrom-Json
+    $ccRegistration = @($ccWorkspace.hooks.subagentStop)
+    Assert-True "the workspace ships one native checker stop registration" `
+        ($ccWorkspace.version -eq 1 -and $ccRegistration.Count -eq 1 -and
+         $ccRegistration[0].matcher -ceq 'compliance-checker' -and $ccRegistration[0].timeoutSec -eq 30 -and
+         $ccRegistration[0].bash -match 'compliance-checker-stop\.sh --native-only$' -and
+         $ccRegistration[0].powershell -match 'compliance-checker-stop\.ps1 -Mode native-only$') `
+        "registration: $($ccWorkspace | ConvertTo-Json -Depth 8 -Compress)"
+    $ccHookPath = Join-Path $scriptDir 'compliance-checker-stop.ps1'
+    $ccNativeRead = (Invoke-HookScript $ccHookPath $ccNativePayload @('-Mode', 'native-only')).Output
     Assert-True "native SubagentStop accepts a successful view read for the same checker" `
         ($ccNativeRead -notmatch '"decision":\s*"block"' -and $ccNativeRead -match 'read check PASS') "got: $ccNativeRead" -Subject $ccNativeRead
+    foreach ($ccIdentity in @(
+        @{ agentName = 'documenter'; agentType = 'documenter' },
+        @{ agentName = 'compliance-checker'; agentType = 'documenter' },
+        @{}
+    )) {
+        $ccUnmatched = $ccNativeInput.Clone()
+        $ccUnmatched.Remove('agentName')
+        $ccUnmatched.Remove('agentType')
+        foreach ($ccKey in $ccIdentity.Keys) { $ccUnmatched[$ccKey] = $ccIdentity[$ccKey] }
+        $ccOutput = (Invoke-HookScript $ccHookPath ($ccUnmatched | ConvertTo-Json -Compress) @('-Mode', 'native-only')).Output
+        Assert-True "workspace checker ignores unrelated, conflicting or missing agent names/types" `
+            ($ccOutput -eq '{}') "got: $ccOutput"
+    }
+    $ccScopedNative = (Invoke-HookScript $ccHookPath $ccNativePayload @('-Mode', 'local-only')).Output
+    Assert-True "the Local frontmatter mode does not judge native events" ($ccScopedNative -eq '{}') "got: $ccScopedNative"
+    $ccLocalPayload = New-CcSession -Text $ccQuote
+    $ccWorkspaceLocal = (Invoke-HookScript $ccHookPath $ccLocalPayload @('-Mode', 'native-only')).Output
+    $ccScopedLocal = (Invoke-HookScript $ccHookPath $ccLocalPayload @('-Mode', 'local-only')).Output
+    Assert-True "only the Local frontmatter mode judges Local events" `
+        ($ccWorkspaceLocal -eq '{}' -and $ccScopedLocal -eq $ccNoRead) "workspace: $ccWorkspaceLocal; frontmatter: $ccScopedLocal"
 
     $ccMissingSession = (New-CcSession -Text $ccNativeResponse -Reads @('C:\fixture\.github\af-env.conf') | ConvertFrom-Json)
     $ccMissingNativeBase = Split-Path -Parent (Split-Path -Parent $ccMissingSession.transcript_path)
     $ccMissingNativePayload = @{
         sessionId = $ccMissingSession.session_id
         agentId = $ccNativeAgent
+        agentName = 'compliance-checker'
         response = $ccNativeResponse
         stop_hook_active = $false
         transcriptPath = $ccMissingSession.transcript_path

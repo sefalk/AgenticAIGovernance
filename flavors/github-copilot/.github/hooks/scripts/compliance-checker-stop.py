@@ -237,6 +237,11 @@ def _block_reason(names: list[str]) -> str:
 
 def native_verdict(payload: dict) -> str:
     """The hook's JSON output for one Copilot-harness SubagentStop payload."""
+    identities = [
+        payload[key] for key in ("agentName", "agentType", "agent_name", "agent_type") if key in payload
+    ]
+    if not identities or any(identity != "compliance-checker" for identity in identities):
+        return "{}"
     response = _native_field(payload, NATIVE_RESPONSE)
     if payload.get("stop_hook_active") is True or payload.get("stopHookActive") is True:
         return _native_note(
@@ -273,10 +278,12 @@ def _unmeasured(why: str) -> str:
     return _message(_unmeasured_text(why))
 
 
-def verdict(payload: dict) -> str:
+def verdict(payload: dict, mode: str = "") -> str:
     """The hook's JSON output for one SubagentStop payload."""
     if is_native(payload):
-        return native_verdict(payload)
+        return "{}" if mode == "--local-only" else native_verdict(payload)
+    if mode == "--native-only":
+        return "{}"
     if payload.get("stop_hook_active") is True or payload.get("stopHookActive") is True:
         # The retry a block demanded must not be blocked again (#298).
         return _message("read check already reported on the first stop; not re-blocking the retry")
@@ -303,7 +310,8 @@ def main() -> int:
         payload = json.loads(sys.stdin.read() or "{}")
     except ValueError:
         payload = {}
-    print(verdict(payload if isinstance(payload, dict) else {}))
+    mode = sys.argv[1] if len(sys.argv) > 1 else ""
+    print(verdict(payload if isinstance(payload, dict) else {}, mode))
     return 0
 
 
