@@ -1,5 +1,8 @@
 {
   "_note": "Limits the agent harness imposes on what an agent can read, measured from the installed extension (#341). Read by _long_lines.py; referenced by the ado-shared and ado-workitem skills. test-long-line-guard.ps1 D1 compares the two values against the installed extension wherever one exists.",
+  "_hooks_note": "Data, not a hook registration. The Copilot agent host discovers every *.json below .github/hooks, including this folder, and rejects a file without a hooks object (#606). The empty version-1 hooks map keeps discovery quiet and registers nothing; moving the file instead would leave the old copy in every upgraded project.",
+  "version": 1,
+  "hooks": {},
   "measured": {
     "on": "2026-09-25",
     "extension": "GitHub Copilot Chat bundled with VS Code build 2242ebbb54",

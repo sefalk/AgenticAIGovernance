@@ -172,6 +172,17 @@ try {
     $cpAfter = (chcp) -replace '\D', ''
     Add-Result 'L12_a_hook_call_leaves_the_callers_code_page_alone' ($cpBefore -eq $cpAfter) "before=$cpBefore after=$cpAfter"
 
+    # The Copilot agent host discovers every *.json below .github/hooks, data
+    # files included, and logs "hooks must be an object" for each one without
+    # a hooks map -- once per discovery, in every project (#606).
+    $hooksDir = Join-Path $ghDir 'hooks'
+    $undiscoverable = @(Get-ChildItem $hooksDir -Filter *.json -Recurse -File | Where-Object {
+            $j = $null
+            try { $j = Get-Content $_.FullName -Raw | ConvertFrom-Json } catch { $j = $null }
+            -not ($j -and $j.PSObject.Properties['hooks'] -and $j.hooks -is [System.Management.Automation.PSCustomObject])
+        } | ForEach-Object { $_.FullName.Substring($hooksDir.Length + 1) })
+    Add-Result 'L13_every_json_below_hooks_passes_hook_discovery' ($undiscoverable.Count -eq 0) "no hooks object: $($undiscoverable -join ', ')"
+
     # Drift: the record is only true for the extension it was measured on. CI
     # has no VS Code, so there the comparison is reported, never counted.
     $pkgs = @()
