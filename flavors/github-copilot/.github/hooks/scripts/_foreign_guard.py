@@ -82,23 +82,47 @@ def fg_read(path: Path) -> tuple[str, str, list[tuple[str, str]]]:
     return created, head, rows
 
 
-def fg_committed_since(root: Path, created: str, head: str, path: str) -> bool:
+def fg_committed_paths(root: Path, created: str, head: str) -> set[str]:
+    """Every path a commit since the baseline touched, from one git call (#588).
+
+    One ``git log`` per lost path cost ~0.15 s each on Windows; a deploy that
+    pruned old backup folders lost 131 paths at once and ran SessionStart into
+    its 15 s timeout.
+    """
     # By commit range, not by time: a commit made in the baseline's own second read as later (PR #389 CI).
     if head and fg_git(root, "cat-file", "-t", head).strip() == "commit":
-        return bool(fg_git(root, "log", "--format=%H", f"{head}..HEAD", "--", path).strip())
-    if head == "none":
-        return bool(fg_git(root, "log", "--format=%H", "HEAD", "--", path).strip())
-    return bool(created and fg_git(root, "log", f"--since={created}", "--format=%H", "--", path).strip())
+        span = [f"{head}..HEAD"]
+    elif head == "none":
+        span = ["HEAD"]
+    elif created:
+        span = [f"--since={created}"]
+    else:
+        return set()
+    out = fg_git(root, "log", "--format=", "--name-only", "--no-renames", "-m", *span)
+    return {line.strip('"') for line in out.splitlines() if line}
 
 
 def fg_record(root: Path, session: str) -> str:
     logs = fg_logs(root)
     previous = sorted(logs.glob(FG_PREFIX + "*"), key=lambda p: p.stat().st_mtime)
+    before = fg_read(previous[-1]) if previous else None
+    # The new baseline is written before the comparison: a run killed during it
+    # must not leave the stale baseline in place for every later session (#588).
+    dirty = fg_dirty(root)
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    head = fg_git(root, "rev-parse", "--verify", "-q", "HEAD").strip() or "none"
+    lines = [f"# created {stamp}", f"# head {head}"] + [f"{s}\t{p}" for s, p in dirty]
+    target = logs / (FG_PREFIX + fg_safe_id(session))
+    target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    for old in sorted(logs.glob(FG_PREFIX + "*"), key=lambda p: p.stat().st_mtime)[:-FG_KEEP]:
+        old.unlink(missing_ok=True)
     report = ""
-    if previous:
-        created, head, rows = fg_read(previous[-1])
-        now_dirty = {p for _, p in fg_dirty(root)}
-        lost = [p for _, p in rows if p not in now_dirty and not fg_committed_since(root, created, head, p)]
+    if before:
+        created, base_head, rows = before
+        now_dirty = {p for _, p in dirty}
+        gone = [p for _, p in rows if p not in now_dirty]
+        committed = fg_committed_paths(root, created, base_head) if gone else set()
+        lost = [p for p in gone if p not in committed]
         if lost:
             shown = ", ".join(lost[:FG_SHOWN]) + (f" (+{len(lost) - FG_SHOWN} more)" if len(lost) > FG_SHOWN else "")
             report = (
@@ -106,13 +130,6 @@ def fg_record(root: Path, session: str) -> str:
                 f"are clean now and no commit since then touched them -- their changes may have been "
                 f"discarded: {shown}. Check with the human before assuming they were intended (#120)."
             )
-    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    head = fg_git(root, "rev-parse", "--verify", "-q", "HEAD").strip() or "none"
-    lines = [f"# created {stamp}", f"# head {head}"] + [f"{s}\t{p}" for s, p in fg_dirty(root)]
-    target = logs / (FG_PREFIX + fg_safe_id(session))
-    target.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    for old in sorted(logs.glob(FG_PREFIX + "*"), key=lambda p: p.stat().st_mtime)[:-FG_KEEP]:
-        old.unlink(missing_ok=True)
     return report
 
 
