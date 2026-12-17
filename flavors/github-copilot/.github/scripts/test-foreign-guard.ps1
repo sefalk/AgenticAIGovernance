@@ -178,6 +178,22 @@ try {
         Invoke-FixtureGit @('commit', '-q', '-m', 'keep the fix')
         $after = Start-Session 's5' $d
         Add-Result "F14_${d}_a_committed_foreign_change_is_not_reported" ($after.Context -notmatch 'src/foreign.py') "context: $($after.Context)"
+
+        # #588: a deploy pruning old backup folders lost 131 paths at once; one git
+        # log per path ran SessionStart into its 15 s timeout, and the killed run
+        # never wrote the baseline, so every later session repeated it. GIT_TRACE
+        # counts the calls instead of timing them -- a fast runner hides the cost.
+        Reset-Fixture
+        foreach ($i in 1..40) { Write-Text "scratch/f$i.txt" "$i`n" }
+        $null = Start-Session 's6' $d
+        Remove-Item (Join-Path $fixture 'scratch') -Recurse -Force
+        $trace = Join-Path $env:TEMP "fg-trace-$PID-$d.txt"
+        Remove-Item $trace -Force -ErrorAction SilentlyContinue
+        $env:GIT_TRACE = $trace
+        try { $many = Start-Session 's7' $d } finally { $env:GIT_TRACE = $null }
+        $logCalls = @(Get-Content $trace -ErrorAction SilentlyContinue | Where-Object { $_ -match 'built-in: git log' }).Count
+        Remove-Item $trace -Force -ErrorAction SilentlyContinue
+        Add-Result "F16_${d}_many_lost_paths_cost_one_git_log" (($logCalls -le 2) -and ($many.Context -match 'AF WARNING: 40 path')) "git log calls (the guard's one plus the context line's): $logCalls | context: $($many.Context)"
     }
 
     if ($bashExe) {
