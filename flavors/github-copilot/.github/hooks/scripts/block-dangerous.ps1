@@ -78,7 +78,10 @@ function Invoke-AfBlockDangerousPolicy {
         [scriptblock]$RefExists = { $false },
         # Foreign-work guard (#120): (command, session id) -> verdict JSON or ''.
         # $null means no opinion, as with no interpreter or no baseline.
-        [scriptblock]$ForeignGuard = $null
+        [scriptblock]$ForeignGuard = $null,
+        # Scratch delete (#560): (command, session id, agent type, cwd) -> verdict
+        # JSON or ''. $null means no opinion: the command is then classified as usual.
+        [scriptblock]$ScratchGuard = $null
     )
     $ErrorActionPreference = 'SilentlyContinue'
     $toolName = $InputData.tool_name
@@ -548,6 +551,20 @@ function Invoke-AfBlockDangerousPolicy {
     }
 
     # ===========================================================================
+    # Scratch delete (#560) -- the one sanctioned delete. Only the exact command
+    # `python <hooks>/af-scratch.py remove <absolute path>` gets an opinion; the
+    # core binds the path to this session's own scratch directory and denies a
+    # subagent outside the write roles. Anything else falls through unchanged.
+    # ===========================================================================
+    if ($ScratchGuard -and $command -match 'af-scratch\.py') {
+        $sg = [string](& $ScratchGuard $command ([string]$InputData.session_id) ([string]$InputData.agent_type) ([string]$InputData.cwd))
+        if ($sg) {
+            $decision = if ($sg -match '"permissionDecision"\s*:\s*"allow"') { 'allow' } else { 'deny' }
+            return (New-BdVerdict $sg $decision)
+        }
+    }
+
+    # ===========================================================================
     # Foreign work (#120) -- ask before a git command discards a path that was
     # already uncommitted when this session started. Ahead of TIER 2, which
     # auto-allows `git restore`. No interpreter or no baseline: no opinion here.
@@ -806,6 +823,18 @@ $verdict = Invoke-AfBlockDangerousPolicy -InputData $inputData -ConfLines $confL
         $env:AF_FG_COMMAND = $command
         $env:AF_FG_SESSION = $sessionId
         (& $fgPython $fgCore check $AfCodeRoot 2>$null | Out-String).Trim()
+    } `
+    -ScratchGuard {
+        param($command, $sessionId, $agent, $cwd)
+        $sgCore = Join-Path $hookDir 'af-scratch.py'
+        $sgPython = if (Test-Path $sgCore) { Get-AfPython } else { '' }
+        if (-not $sgPython) { return '' }
+        $env:AF_SCRATCH_COMMAND = $command
+        $env:AF_SCRATCH_SESSION = $sessionId
+        $env:AF_SCRATCH_AGENT = $agent
+        $env:AF_SCRATCH_CWD = $cwd
+        $env:AF_CONF_RESOLVED = if ($AfConfFound) { $AfConfPath } else { '' }
+        (& $sgPython $sgCore authorize 2>$null | Out-String).Trim()
     }
 if ($verdict.AskGate) {
     [void](Record-AfAsk -Gate $verdict.AskGate -Reason $verdict.AskReason -Payload $raw)

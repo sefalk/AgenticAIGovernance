@@ -86,8 +86,18 @@ if ($AfPython -and $AfCodeRoot -and (Test-Path $fgCore)) {
     if ($fg) { $foreignNotice = " | $fg" }
 }
 
+# One disposable directory per session, with retention and trash purge (#560).
+$scratchNotice = ''
+$sgCore = Join-Path $PSScriptRoot 'af-scratch.py'
+if ($AfPython -and $sessionId -and (Test-Path $sgCore)) {
+    $env:AF_SCRATCH_SESSION = $sessionId
+    $env:AF_CONF_RESOLVED = if ($AfConfFound) { $AfConfPath } else { '' }
+    $sg = (& $AfPython $sgCore init 2>$null | Out-String).Trim()
+    if ($sg) { $scratchNotice = " | $sg" }
+}
+
 # Build context string
-$context = "Project: $project | Branch: $branch | Last commit: $commit | $pyVer$testLogSummary$pythonNotice$foreignNotice | AF: Copilot migration in progress; hook verification status is tracked in #528"
+$context = "Project: $project | Branch: $branch | Last commit: $commit | $pyVer$testLogSummary$pythonNotice$foreignNotice$scratchNotice | AF: Copilot migration in progress; hook verification status is tracked in #528"
 
 # Return both context forms; hook verification status is tracked in #528.
 @{

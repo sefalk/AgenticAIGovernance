@@ -586,6 +586,25 @@ if [ "$cat_databricks" = "deny" ] && matches_unit '\bdatabricks\b'; then
     emit deny "$deny_msg"
 fi
 
+# ===================== Scratch delete (#560) =====================
+# The one sanctioned delete: only `python <hooks>/af-scratch.py remove <abs path>`
+# gets an opinion. The core binds the path to this session's own scratch dir
+# and denies a subagent outside the write roles; anything else falls through.
+if printf '%s' "$command_str" | grep -qE 'af-scratch\.py'; then
+    sg_core="$(dirname -- "${BASH_SOURCE[0]}")/af-scratch.py"
+    if [ -n "$PYTHON" ] && [ -f "$sg_core" ]; then
+        sg_fields=$(printf '%s' "$raw" | "$PYTHON" -c "import sys,json; d=json.load(sys.stdin); print('\x1f'.join(str(d.get(k) or '') for k in ('session_id','agent_type','cwd')))" 2>/dev/null | tr -d '\r')
+        IFS=$'\x1f' read -r sg_sid sg_agent sg_cwd <<< "$sg_fields"
+        _sg_conf=""
+        [ "$AF_CONF_FOUND" = 1 ] && _sg_conf="$AF_CONF"
+        sg_out=$(AF_SCRATCH_COMMAND="$command_str" AF_SCRATCH_SESSION="$sg_sid" AF_SCRATCH_AGENT="$sg_agent" AF_SCRATCH_CWD="$sg_cwd" AF_CONF_RESOLVED="$_sg_conf" "$PYTHON" "$sg_core" authorize 2>/dev/null)
+        if [ -n "$sg_out" ]; then
+            printf '%s\n' "$sg_out"
+            exit 0
+        fi
+    fi
+fi
+
 # ===================== Foreign work (#120) =====================
 # Ask before a git command discards a path that was already uncommitted when
 # this session started. Ahead of TIER 2, which auto-allows `git restore`.

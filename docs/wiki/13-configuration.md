@@ -126,6 +126,16 @@ Enforced by a **real git pre-commit hook** deployed to
 |---|---|
 | `BACKUP_PRUNE_DAYS` | Retention for `.af-backup-*` conflict backups (default 14; `0` disables) |
 
+## Session scratch directory
+
+See [Hooks & Autonomy](11-hooks-and-autonomy.md#session-scratch-directory-560).
+
+| Key | Purpose |
+|---|---|
+| `SCRATCH_RETENTION_DAYS` | Session scratch dirs idle this long go to the trash at `SessionStart` (default 7) |
+| `SCRATCH_TRASH_HOURS` | Trash entries older than this are deleted for good (default 24) |
+| `SCRATCH_WARN_MB` | `SessionStart` warns when the scratch root exceeds this size (default 1000) |
+
 ## Azure DevOps capability workers (optional)
 
 Active only when `ADO_CAPABILITY_MODE` ≠ `off`:
