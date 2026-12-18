@@ -141,6 +141,16 @@
       ".github/hooks/scripts/session-context.ps1",
       ".github/hooks/scripts/session-context.sh"
     ],
+    "test-session-scratch.ps1": [
+      ".github/hooks/scripts/af-scratch.py",
+      ".github/hooks/scripts/block-dangerous.ps1",
+      ".github/hooks/scripts/block-dangerous.sh",
+      ".github/hooks/scripts/session-context.ps1",
+      ".github/hooks/scripts/session-context.sh",
+      ".github/hooks/scripts/subagent-baseline.ps1",
+      ".github/hooks/scripts/subagent-baseline.sh",
+      ".github/af-env.conf"
+    ],
     "test-body-shrink-guard.ps1": [
       ".github/hooks/scripts/_body_guard.py",
       ".github/hooks/scripts/_field_guard.py",

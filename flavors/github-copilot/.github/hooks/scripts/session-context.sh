@@ -99,7 +99,17 @@ if [ -n "$AF_PYTHON" ] && [ -n "$AF_CODE_ROOT" ] && [ -f "$fg_core" ]; then
     [ -n "$_fg" ] && foreign_notice=" | ${_fg}"
 fi
 
-context="Project: ${project} | Branch: ${branch} | Last commit: ${commit} | ${py_ver}${test_log_summary}${python_notice}${foreign_notice} | AF: Copilot migration in progress; hook verification status is tracked in #528"
+# One disposable directory per session, with retention and trash purge (#560).
+scratch_notice=""
+sg_core="$(dirname -- "${BASH_SOURCE[0]}")/af-scratch.py"
+if [ -n "$AF_PYTHON" ] && [ -n "$session_id" ] && [ -f "$sg_core" ]; then
+    _sg_conf=""
+    [ "$AF_CONF_FOUND" = 1 ] && _sg_conf="$AF_CONF"
+    _sg=$(AF_SCRATCH_SESSION="$session_id" AF_CONF_RESOLVED="$_sg_conf" "$AF_PYTHON" "$sg_core" init 2>/dev/null | tr -d '\r')
+    [ -n "$_sg" ] && scratch_notice=" | ${_sg}"
+fi
+
+context="Project: ${project} | Branch: ${branch} | Last commit: ${commit} | ${py_ver}${test_log_summary}${python_notice}${foreign_notice}${scratch_notice} | AF: Copilot migration in progress; hook verification status is tracked in #528"
 
 # Return both context forms; hook verification status is tracked in #528.
 context_escaped=$(echo "$context" | af_json_escape)

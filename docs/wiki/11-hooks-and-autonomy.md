@@ -67,6 +67,29 @@ to a protected branch, `reset --hard`, `rebase`, force/protected branch deletion
 (`-D`), `git add .` / `-A`, `--no-verify`, broad `rm -rf`, `dd`/`mkfs`/format,
 `chmod 777`, pipe-to-shell (`| bash`/`iex`), `DROP`/`TRUNCATE`.
 
+### Session scratch directory (#560)
+
+Every session gets one disposable directory, `<OS temp>/af-scratch/<key>/`,
+where `<key>` is a hash of the host session id. `session-context` creates it,
+names it in the session context, moves session directories idle longer than
+`SCRATCH_RETENTION_DAYS` to a trash, purges trash older than
+`SCRATCH_TRASH_HOURS` and warns above `SCRATCH_WARN_MB`.
+
+The only sanctioned delete inside it is exactly
+`python .github/hooks/scripts/af-scratch.py remove <absolute path>`.
+`block-dangerous` allows it when the path lies in the caller's **own** session
+directory, and denies it for another session, outside the root, through a
+symlink or junction, with `..` or wildcards, and for a subagent whose
+`agent_type` is not `implementer`, `test-writer`, `refactorer` or
+`coordinator`. A main-agent payload carries no `agent_type` and is allowed;
+containment, not the role, is the boundary. A subagent's payload carries its
+own `agent_id` as `session_id`, so `SubagentStart` (`subagent-baseline`)
+records which session spawned it; the subagent then shares its parent's
+directory, nested subagents included. The core moves the path to the
+trash (a soft delete) and refuses a tree holding a link or a `.git`. Every
+decision is appended to `.github/logs/scratch-audit.jsonl`. Every other
+recursive delete stays hard-denied.
+
 ## Autonomy configuration
 
 Behavior is tuned in [`af-env.conf`](13-configuration.md):

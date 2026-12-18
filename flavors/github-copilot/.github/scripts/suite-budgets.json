@@ -22,6 +22,7 @@
     "test-dialect-wrappers.ps1": 170,
     "test-body-shrink-guard.ps1": 240,
     "test-foreign-guard.ps1": 360,
+  "test-session-scratch.ps1": 700,
     "test-field-shrink-guard.ps1": 240,
     "test-flight-report.ps1": 30,
     "test-gate-health.ps1": 30,
