@@ -321,6 +321,36 @@ def test_prune_backups_removes_old_dirs(tmp_path: Path) -> None:
     assert fresh.exists()  # recent backup kept
 
 
+def _git_init(path: Path) -> None:
+    import subprocess
+
+    path.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "-C", str(path), "init", "-q"], check=True)
+
+
+def test_apply_ignores_backup_folders_once(tmp_path: Path) -> None:
+    # #609: untracked backups filled git status, and pruning them read as lost work.
+    src = _make_source(tmp_path / "src")
+    target = tmp_path / "proj"
+    _git_init(target)
+    _write(target / ".gitignore", "build/\r\nnode_modules/")
+
+    assert deploy_core.dry_run(src, target)["backup_ignore"] == "missing"
+    assert deploy_core.apply(src, target)["backup_ignore"] == "added"
+    assert deploy_core.apply(src, target)["backup_ignore"] == "present"
+    text = (target / ".gitignore").read_bytes()
+    assert text == b"build/\r\nnode_modules/\r\n# AF deploy conflict backups (#609)\r\n.af-backup-*/\r\n"
+
+
+def test_apply_leaves_gitignore_alone_outside_git(tmp_path: Path) -> None:
+    src = _make_source(tmp_path / "src")
+    target = tmp_path / "proj"
+    target.mkdir()
+
+    assert deploy_core.apply(src, target)["backup_ignore"] == "not-git"
+    assert not (target / ".gitignore").exists()
+
+
 # ── VS Code files ([vscode]) ────────────────────────────────────────
 
 
