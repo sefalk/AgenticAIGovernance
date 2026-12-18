@@ -788,13 +788,19 @@ def backup_ignore_state(target_dir: Path) -> str:
     try:
         inside = subprocess.run(
             ["git", "-C", str(target_dir), "rev-parse", "--is-inside-work-tree"],
-            capture_output=True, text=True, timeout=30, check=False,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
         )
         if inside.returncode != 0:
             return "not-git"
         probe = subprocess.run(
             ["git", "-C", str(target_dir), "check-ignore", "-q", "--no-index", "--", ".af-backup-00000000000000/probe"],
-            capture_output=True, text=True, timeout=30, check=False,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
         )
     except (OSError, subprocess.SubprocessError):
         return "not-git"
