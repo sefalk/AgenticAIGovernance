@@ -771,11 +771,53 @@ def dry_run(source_root: Path, target_dir: Path) -> dict:
         "total_files": len(units),
         "counts": counts,
         "files": results,
+        "backup_ignore": backup_ignore_state(target_dir),
     }
 
 
+# ── Backup ignore rule (#609) ───────────────────────────────────────────────
+# Conflict backups are deploy scratch, never source. Left untracked, git status
+# lists every file in them, and the foreign guard reported a pruned folder as
+# 131 discarded paths. Twin of deploy.ps1 Add-BackupIgnoreRule.
+
+BACKUP_IGNORE_RULE = ".af-backup-*/"
+
+
+def backup_ignore_state(target_dir: Path) -> str:
+    """``present`` if a rule ignores backup folders, ``missing`` if not, ``not-git`` outside a work tree."""
+    try:
+        inside = subprocess.run(
+            ["git", "-C", str(target_dir), "rev-parse", "--is-inside-work-tree"],
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+        if inside.returncode != 0:
+            return "not-git"
+        probe = subprocess.run(
+            ["git", "-C", str(target_dir), "check-ignore", "-q", "--no-index", "--", ".af-backup-00000000000000/probe"],
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return "not-git"
+    return "present" if probe.returncode == 0 else "missing"
+
+
+def ensure_backup_ignore(target_dir: Path) -> str:
+    """Append ``.af-backup-*/`` to the target's .gitignore when no rule covers it; returns the state."""
+    state = backup_ignore_state(target_dir)
+    if state != "missing":
+        return state
+    ignore = target_dir / ".gitignore"
+    existing = ignore.read_bytes() if ignore.is_file() else b""
+    eol = b"\r\n" if b"\r\n" in existing else b"\n"
+    prefix = eol if existing and not existing.endswith(b"\n") else b""
+    with ignore.open("ab") as f:
+        f.write(prefix + b"# AF deploy conflict backups (#609)" + eol + BACKUP_IGNORE_RULE.encode() + eol)
+    return "added"
+
+
 # ── Write path (Phase 1) ────────────────────────────────────────────────────
-# All writes stay under the target's ``.github/``; existing files are backed up
+# All writes stay under the target's ``.github/``, plus the one .gitignore rule
+# above; existing files are backed up
 # before overwrite; CONFLICT / PROTECT / PRESERVE files, and [customizable] files
 # the project changed, are never written by ``apply``.
 
@@ -825,6 +867,7 @@ def apply(source_root: Path, target_dir: Path) -> dict:
     has_baseline = len(baseline) > 0
     deployed: dict[str, str] = dict(baseline)
     version = read_version(source_root)
+    backup_ignore = ensure_backup_ignore(target_dir)
 
     backup_dir = target_dir / f".af-backup-{datetime.now():%Y%m%d%H%M%S}"
     applied: list[str] = []
@@ -885,6 +928,7 @@ def apply(source_root: Path, target_dir: Path) -> dict:
         "merged": merged,
         "skipped": skipped,
         "backup_dir": str(backup_dir) if made_backup else None,
+        "backup_ignore": backup_ignore,
         "model_check": model_check(source_root, target_af_env),
         "test_log_plugin": test_log_plugin_note(target_dir),
         "af_command": af_command_note(target_dir),

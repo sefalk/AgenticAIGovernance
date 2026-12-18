@@ -149,6 +149,24 @@ assert_contains "$WORK/h.log" "$MCP_PAST" "control: the deploy got past the regi
 assert_absent "$WORK/h.log" "$MCP_WARN" "A registered af-github draws no warning"
 if cmp -s "$WORK/h/.mcp.json" "$WORK/h.orig"; then pass "A registered .mcp.json is untouched"; else fail "A registered .mcp.json is untouched"; fi
 
+echo "== I: repository target -> backup folders ignored once (#609) =="
+mkdir -p "$WORK/i"
+git init -q "$WORK/i"
+printf 'build/\r\nnode_modules/' >"$WORK/i/.gitignore"
+run_past_registration "$WORK/i" "$WORK/i-dry.log" dry
+assert_contains "$WORK/i-dry.log" "Would add .af-backup-*/ to .gitignore" "A dry run announces the backup ignore rule"
+assert_absent "$WORK/i/.gitignore" "af-backup" "and writes nothing"
+run_past_registration "$WORK/i" "$WORK/i.log" real
+assert_contains "$WORK/i.log" "GITIGNORE added .af-backup-*/" "A deploy adds the backup ignore rule"
+run_past_registration "$WORK/i" "$WORK/i2.log" real
+assert_absent "$WORK/i2.log" "GITIGNORE added" "A second deploy adds no second rule"
+printf 'build/\r\nnode_modules/\r\n# AF deploy conflict backups (#609)\r\n.af-backup-*/\r\n' >"$WORK/i.expected"
+if cmp -s "$WORK/i/.gitignore" "$WORK/i.expected"; then
+    pass "The rule is added once, in the file's CRLF line endings"
+else
+    fail "The rule is added once, in the file's CRLF line endings"
+fi
+
 echo ""
 echo "=== Summary ==="
 echo "  Passed: $passed"

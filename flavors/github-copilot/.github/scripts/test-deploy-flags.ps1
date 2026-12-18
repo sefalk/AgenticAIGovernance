@@ -119,6 +119,43 @@ try {
     Remove-Item $ignored, $tracked -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+# #609: untracked conflict backups filled git status, and the foreign guard read a
+# pruned folder as 131 discarded paths. Deploy ignores them once, in the project's
+# own line endings. The rule is written in the header, so the real runs stop at
+# the payload copy instead of waiting for it.
+function Invoke-DeployPastHeader([string]$TargetDir) {
+    $log = "$TargetDir.deploy.log"
+    $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$deployScript`"", '-TargetDir', "`"$TargetDir`"")
+    $proc = Start-Process -FilePath 'powershell' -ArgumentList $argList -RedirectStandardOutput $log `
+        -RedirectStandardError "$log.err" -NoNewWindow -PassThru
+    $deadline = (Get-Date).AddSeconds(120)
+    while (-not $proc.HasExited -and (Get-Date) -lt $deadline) {
+        if ((Get-Content -LiteralPath $log -Raw -ErrorAction SilentlyContinue) -match [regex]::Escape('.github/ directories:')) { break }
+        Start-Sleep -Milliseconds 250
+    }
+    if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue; $proc.WaitForExit() }
+    $out = (Get-Content -LiteralPath $log -Raw -ErrorAction SilentlyContinue) + (Get-Content -LiteralPath "$log.err" -Raw -ErrorAction SilentlyContinue)
+    Remove-Item "$log", "$log.err" -Force -ErrorAction SilentlyContinue
+    return $out
+}
+$backupTarget = New-GitTarget "build/`r`nnode_modules/"
+try {
+    $out = Invoke-DeployDryRun -TargetDir $backupTarget
+    Assert-Contains -Output $out -Needle 'Would add .af-backup-*/ to .gitignore' -Label 'A dry run announces the backup ignore rule (#609)'
+    Assert-Contains -Output ([IO.File]::ReadAllText((Join-Path $backupTarget '.gitignore'))) -Needle 'node_modules/' -Label 'and writes nothing'
+    Assert-Excludes -Output ([IO.File]::ReadAllText((Join-Path $backupTarget '.gitignore'))) -Needle 'af-backup' -Label 'and adds no rule'
+
+    $out = Invoke-DeployPastHeader $backupTarget
+    Assert-Contains -Output $out -Needle 'GITIGNORE added .af-backup-*/' -Label 'A deploy adds the backup ignore rule'
+    $null = Invoke-DeployPastHeader $backupTarget
+    $text = [IO.File]::ReadAllText((Join-Path $backupTarget '.gitignore'))
+    $want = "build/`r`nnode_modules/`r`n# AF deploy conflict backups (#609)`r`n.af-backup-*/`r`n"
+    if ($text -ceq $want) { Write-Host 'PASS: The rule is added once, in the file''s CRLF line endings' -ForegroundColor Green }
+    else { Write-Host 'FAIL: The rule is added once, in the file''s CRLF line endings' -ForegroundColor Red; Write-Host "  Got: $($text -replace "`r", '\r' -replace "`n", '\n')" -ForegroundColor DarkGray; $failures++ }
+} finally {
+    Remove-Item $backupTarget -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 # What preflight consists of is a different question from what its checks
 # conclude, and only the first one is asserted here. Running them to find out
 # re-ran test-hooks.ps1 nested inside this suite -- 708 of its 788 seconds, for

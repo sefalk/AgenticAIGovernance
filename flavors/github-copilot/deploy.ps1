@@ -24,7 +24,8 @@
     An ephemeral backup directory (.af-backup-{timestamp}) is created before
     files are overwritten. If no conflicts remain after deploy, the backup
     is automatically deleted. If conflicts exist, the backup persists for
-    manual recovery.
+    manual recovery. In a git work tree, .af-backup-*/ is added to the
+    project's .gitignore once (#609).
 
 .PARAMETER TargetDir
     Project root directory. Defaults to parent of the _agent-framework directory.
@@ -380,6 +381,29 @@ function Get-PayloadIgnoreRule {
     $line = & git -C $RepoDir check-ignore -v --no-index -- $Probe 2>$null
     if ($LASTEXITCODE -ne 0 -or -not $line) { return '' }
     return (([string]$line) -split "`t")[0]
+}
+
+# Conflict backups are deploy scratch, never source. Left untracked, git status
+# lists every file in them, and the foreign guard reported a pruned folder as
+# 131 discarded paths (#609). Idempotent: any rule that already covers a
+# backup folder is left alone.
+function Add-BackupIgnoreRule {
+    param([string]$RepoDir)
+
+    if (Get-PayloadIgnoreRule -RepoDir $RepoDir -Probe '.af-backup-00000000000000/probe') { return }
+    if ($DryRun) {
+        Write-Host '  [DRY RUN] Would add .af-backup-*/ to .gitignore -- conflict backups are not source (#609)' -ForegroundColor Yellow
+        return
+    }
+    $ignorePath = Join-Path $RepoDir '.gitignore'
+    $eol = "`n"; $prefix = ''
+    if (Test-Path $ignorePath -PathType Leaf) {
+        $existing = [IO.File]::ReadAllText($ignorePath)
+        if ($existing.Contains("`r`n")) { $eol = "`r`n" }
+        if ($existing.Length -gt 0 -and -not $existing.EndsWith("`n")) { $prefix = $eol }
+    }
+    [IO.File]::AppendAllText($ignorePath, "$prefix# AF deploy conflict backups (#609)$eol.af-backup-*/$eol")
+    Write-Host '  GITIGNORE added .af-backup-*/ -- conflict backups are not source (#609)' -ForegroundColor Cyan
 }
 
 # ── Read versions ──────────────────────────────────────────────────────────
@@ -1253,6 +1277,7 @@ if (Test-TargetIsGitRepo -RepoDir $TargetDir) {
             Write-Host "  WARNING: $($probe.Tree) is gitignored in the target ($rule) -- this deploy leaves no diff, history or revert in git. Ignore .github/logs/*.yaml instead of the whole tree." -ForegroundColor Yellow
         }
     }
+    Add-BackupIgnoreRule -RepoDir $TargetDir
 } else {
     Write-Host '  Note: Target is not a git repository -- branch checks skipped.'
 }

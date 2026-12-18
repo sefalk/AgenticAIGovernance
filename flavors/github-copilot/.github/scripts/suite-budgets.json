@@ -16,7 +16,7 @@
     "test-copilot-write-tools.ps1": 110,
     "test-cost-source.ps1": 30,
     "test-curation-consistency.ps1": 30,
-    "test-deploy-flags.ps1": 60,
+    "test-deploy-flags.ps1": 150,
     "test-deploy-engine.ps1": 300,
     "test-github-mcp-registration.ps1": 120,
     "test-dialect-wrappers.ps1": 170,

@@ -164,7 +164,9 @@ resolution silently loses it when a curated agent file is resolved by taking the
 framework base.
 
 A timestamped **backup** (`.af-backup-*`) is written when conflicts occur; stale
-backups auto-prune after `BACKUP_PRUNE_DAYS` (default 14).
+backups auto-prune after `BACKUP_PRUNE_DAYS` (default 14). In a git work tree,
+deploy adds `.af-backup-*/` to the project's `.gitignore` once, so backups never
+show up in `git status` (#609).
 
 ## Versioning
 

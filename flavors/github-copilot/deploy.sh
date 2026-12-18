@@ -25,7 +25,8 @@ customizable file with no baseline entry is reported PROTECT.
 An ephemeral backup directory (.af-backup-{timestamp}) is created before
 files are overwritten. If no conflicts remain after deploy, the backup is
 automatically deleted. If conflicts exist, the backup persists for manual
-recovery.
+recovery. In a git work tree, .af-backup-*/ is added to the project's
+.gitignore once (#609).
 
 Backup prune retention precedence:
     CLI flag --backup-prune-days > af-env.conf BACKUP_PRUNE_DAYS > default 14.
@@ -151,6 +152,25 @@ payload_ignore_rule() {
     target_is_git_repo "$repo_dir" || return 0
     line="$(git -C "$repo_dir" check-ignore -v --no-index -- "$probe" 2>/dev/null)" || return 0
     printf '%s' "${line%%$'\t'*}"
+}
+
+# Conflict backups are deploy scratch, never source. Left untracked, git status
+# lists every file in them, and the foreign guard reported a pruned folder as
+# 131 discarded paths (#609). Twin of deploy.ps1 Add-BackupIgnoreRule.
+add_backup_ignore_rule() {
+    local repo_dir="$1" ignore="$1/.gitignore" eol=$'\n' prefix=""
+    [[ -n "$(payload_ignore_rule "$repo_dir" ".af-backup-00000000000000/probe")" ]] && return 0
+    if [[ "$DRY_RUN" == "true" ]]; then
+        echo "  [DRY RUN] Would add .af-backup-*/ to .gitignore -- conflict backups are not source (#609)"
+        return 0
+    fi
+    if [[ -s "$ignore" ]]; then
+        # Git Bash's grep never matches $'\r$'; count the byte instead.
+        if [[ -n "$(tr -cd '\r' <"$ignore" | head -c1)" ]]; then eol=$'\r\n'; fi
+        if [[ -n "$(tail -c1 "$ignore")" ]]; then prefix="$eol"; fi
+    fi
+    printf '%s# AF deploy conflict backups (#609)%s.af-backup-*/%s' "$prefix" "$eol" "$eol" >>"$ignore"
+    echo "  GITIGNORE added .af-backup-*/ -- conflict backups are not source (#609)"
 }
 
 get_current_git_branch() {
@@ -1268,6 +1288,7 @@ if target_is_git_repo "$TARGET_DIR"; then
             echo "  WARNING: ${probe%%/*}/ is gitignored in the target ($rule) -- this deploy leaves no diff, history or revert in git. Ignore .github/logs/*.yaml instead of the whole tree."
         fi
     done
+    add_backup_ignore_rule "$TARGET_DIR"
 else
     CURRENT_BRANCH=""
     echo "  Note: Target is not a git repository -- branch checks skipped."

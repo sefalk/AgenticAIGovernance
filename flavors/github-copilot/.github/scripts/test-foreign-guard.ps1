@@ -194,6 +194,18 @@ try {
         $logCalls = @(Get-Content $trace -ErrorAction SilentlyContinue | Where-Object { $_ -match 'built-in: git log' }).Count
         Remove-Item $trace -Force -ErrorAction SilentlyContinue
         Add-Result "F16_${d}_many_lost_paths_cost_one_git_log" (($logCalls -le 2) -and ($many.Context -match 'AF WARNING: 40 path')) "git log calls (the guard's one plus the context line's): $logCalls | context: $($many.Context)"
+
+        # #609: deploy now ignores .af-backup-*/, but the previous baseline still
+        # lists every untracked file in a backup folder. Pruning it is housekeeping,
+        # not lost work -- while a real loss in the same run is still reported.
+        Reset-Fixture
+        foreach ($i in 1..3) { Write-Text ".af-backup-20261101000000/.github/f$i.md" "$i`n" }
+        $null = Start-Session 's8' $d
+        Remove-Item (Join-Path $fixture '.af-backup-20261101000000') -Recurse -Force
+        [IO.File]::AppendAllText((Join-Path $fixture '.gitignore'), ".af-backup-*/`n")
+        Invoke-FixtureGit @('checkout', '--', 'src/foreign.py')
+        $pruned = Start-Session 's9' $d
+        Add-Result "F17_${d}_a_pruned_ignored_backup_is_not_reported_as_lost" (($pruned.Context -match 'AF WARNING: 1 path') -and ($pruned.Context -match 'src/foreign.py') -and ($pruned.Context -notmatch 'af-backup')) "context: $($pruned.Context)"
     }
 
     if ($bashExe) {

@@ -102,6 +102,23 @@ def fg_committed_paths(root: Path, created: str, head: str) -> set[str]:
     return {line.strip('"') for line in out.splitlines() if line}
 
 
+def fg_ignored(root: Path, paths: list[str]) -> set[str]:
+    """The paths .gitignore now covers, from one git call (#609).
+
+    A path that became ignored left ``git status`` without being discarded:
+    deploy adds ``.af-backup-*/`` to .gitignore, and the previous baseline still
+    lists every untracked backup file in it.
+    """
+    # NUL-separated bytes: text-mode stdin on Windows turns "\n" into "\r\n", and git
+    # then checks "path\r".
+    out = subprocess.run(
+        ["git", "-C", str(root), "check-ignore", "-z", "--stdin"],
+        input="\0".join(paths).encode("utf-8") + b"\0",
+        capture_output=True,
+    )
+    return set(out.stdout.decode("utf-8").split("\0")) - {""} if out.returncode == 0 else set()
+
+
 def fg_record(root: Path, session: str) -> str:
     logs = fg_logs(root)
     previous = sorted(logs.glob(FG_PREFIX + "*"), key=lambda p: p.stat().st_mtime)
@@ -123,6 +140,9 @@ def fg_record(root: Path, session: str) -> str:
         gone = [p for _, p in rows if p not in now_dirty]
         committed = fg_committed_paths(root, created, base_head) if gone else set()
         lost = [p for p in gone if p not in committed]
+        if lost:
+            ignored = fg_ignored(root, lost)
+            lost = [p for p in lost if p not in ignored]
         if lost:
             shown = ", ".join(lost[:FG_SHOWN]) + (f" (+{len(lost) - FG_SHOWN} more)" if len(lost) > FG_SHOWN else "")
             report = (
