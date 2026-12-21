@@ -4,7 +4,8 @@ Since #60 removed `createAndRunTask`, argument-bearing script runs have one
 route: `af-command/run_script`. The agent files reference the server by the key
 `af-command`, so that key -- not the executable path -- decides whether the
 tools resolve. Measured on MP (2026-10-22): the registration lives in the
-`.code-workspace` file one level above the repo, not in `.vscode/mcp.json`.
+`.code-workspace` file one level above the repo. Copilot also reads the
+workspace-root `.mcp.json`.
 """
 
 # copilot:generated | test-writer | 2026-10-22
@@ -30,13 +31,22 @@ def _note(target):
 def test_a_project_without_any_registration_gets_the_note(tmp_path):
     target = tmp_path / "proj"
     target.mkdir()
-    assert any(NOTE in line for line in _note(target))
+    note = _note(target)
+    assert any(NOTE in line for line in note)
+    assert any("workspace .mcp.json (Copilot)" in line for line in note)
 
 
 def test_a_registration_in_vscode_mcp_json_silences_it(tmp_path):
     target = tmp_path / "proj"
     (target / ".vscode").mkdir(parents=True)
     (target / ".vscode" / "mcp.json").write_text(SERVER, encoding="utf-8")
+    assert _note(target) == []
+
+
+def test_a_registration_in_native_mcp_json_silences_it(tmp_path):
+    target = tmp_path / "proj"
+    target.mkdir()
+    (target / ".mcp.json").write_text(SERVER, encoding="utf-8")
     assert _note(target) == []
 
 
