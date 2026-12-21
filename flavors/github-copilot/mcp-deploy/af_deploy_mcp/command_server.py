@@ -9,23 +9,34 @@ grant it on its own. Two tools:
 Scripts run without a shell, with an argv list, under a walltime that is an
 upper bound: the call returns as soon as the script exits. Approval follows
 ``AF_SCRIPT_APPROVAL`` / ``AF_SCRIPT_DIRS`` in ``.github/af-env.conf``; see
-``command_trust``. Elicitation is the approval channel; without it, the
-asking modes refuse.
+``command_trust``. Approval is requested through resolver elicitation
+(``Resolve``/``Elicit``): the call returns an input request and resumes
+with the answer, re-checking the script before it runs. A client without
+elicitation support gets an MCP error.
 """
 
-# copilot:generated | coordinator | 2026-10-19
+# copilot:generated | coordinator | 2026-12-18
 
 from __future__ import annotations
 
 import contextlib
 import os
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Annotated
 
 import anyio
 import anyio.from_thread
 import anyio.to_thread
+from mcp.server.elicitation import (
+    AcceptedElicitation,
+    CancelledElicitation,
+    DeclinedElicitation,
+    ElicitationResult,
+)
 from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver.resolve import Elicit, Resolve
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
@@ -35,11 +46,19 @@ from . import command_trust as trust
 
 mcp = MCPServer("af-command")
 PROGRESS_TICK_S = 15.0
-_APPROVERS: dict[str, trust.Approver] = {}
 
 
 class Approval(BaseModel):
     approve: bool = Field(description="Run this script now?")
+
+
+@dataclass(frozen=True)
+class _PreparedRun:
+    """Workspace-bound state resolved before approval is requested."""
+
+    root: Path
+    approver: trust.Approver
+    plan: trust.ApprovalPlan
 
 
 def _trust_base(root: Path) -> Path | None:
@@ -55,28 +74,49 @@ def _trust_base(root: Path) -> Path | None:
     return None
 
 
-def _approver(root: Path) -> trust.Approver:
-    key = os.path.normcase(str(root))
-    if key not in _APPROVERS:
-        _APPROVERS[key] = trust.Approver(root, trust.TrustStore(trust.store_path(root, _trust_base(root))), None)
-    return _APPROVERS[key]
+def _prepare_run(workspace_root: str, path: str) -> _PreparedRun:
+    """Resolve the target workspace and bind its current approval plan."""
+    root = Path(workspace_root).resolve()
+    approver = trust.Approver(
+        root,
+        trust.TrustStore(trust.store_path(root, _trust_base(root))),
+        None,
+    )
+    return _PreparedRun(root, approver, approver.prepare(path))
 
 
-def _elicitor(ctx: Context | None) -> trust.Elicit | None:
-    caps = getattr(ctx, "client_capabilities", None)
-    if ctx is None or caps is None or caps.elicitation is None:
-        return None
+def _request_approval(
+    prepared: Annotated[_PreparedRun, Resolve(_prepare_run)],
+) -> Approval | Elicit[Approval]:
+    """Request approval only for the prepared script identity and policy.
 
-    def elicit(message: str) -> bool | None:
-        try:
-            result = anyio.from_thread.run(ctx.elicit, message, Approval)
-        except Exception:
-            return None
-        if getattr(result, "action", None) != "accept":
-            return False
-        return bool(getattr(result.data, "approve", False))
+    Notes
+    -----
+    copilot:modified | coordinator | 2026-12-18 | use protocol resolver elicitation
+    """
+    plan = prepared.plan
+    if plan.reason is not None or not plan.needs_approval:
+        return Approval(approve=plan.reason is None)
 
-    return elicit
+    if plan.resolved is None or plan.digest is None or plan.mode is None:
+        return Approval(approve=False)
+    message = f"Run '{plan.resolved.rel}' (sha256 {plan.digest[:12]})? Approval mode: {plan.mode}." + (
+        " This approval is remembered until the script changes." if plan.mode == "ask" else ""
+    )
+    return Elicit(message, Approval)
+
+
+def _approval_refusal(prepared: _PreparedRun, approval: object, path: str) -> str | None:
+    """The refusal reason for an approval outcome, or ``None`` when the user approved."""
+    if prepared.plan.reason is not None:
+        return prepared.plan.reason
+    if isinstance(approval, DeclinedElicitation):
+        return f"'{path}' declined by the user"
+    if isinstance(approval, CancelledElicitation):
+        return f"'{path}' cancelled by the user"
+    if isinstance(approval, AcceptedElicitation):
+        return None if approval.data.approve else f"'{path}' declined by the user"
+    return "approval response is invalid; refusing"
 
 
 def _ticker(ctx: Context | None):
@@ -96,6 +136,8 @@ def _ticker(ctx: Context | None):
 async def run_script(
     workspace_root: str,
     path: str,
+    prepared: Annotated[_PreparedRun, Resolve(_prepare_run)],
+    approval: Annotated[ElicitationResult[Approval], Resolve(_request_approval)],
     args: list[str] | None = None,
     walltime_s: int | None = None,
     ctx: Context | None = None,
@@ -112,6 +154,10 @@ async def run_script(
     Returns ``verdict`` (PASS, FAIL, TIMEOUT, REFUSED), ``exit_code``,
     ``duration_s``, ``walltime_s``, ``walltime_source``, the output ``tail``,
     the full ``log_path`` and, when refused or timed out, the ``reason``.
+
+    Notes
+    -----
+    copilot:modified | coordinator | 2026-12-18 | approval uses protocol-compatible MCP resolution
     """
     root = Path(workspace_root).resolve()
     if not root.is_dir():
@@ -125,12 +171,30 @@ async def run_script(
             "log_path": None,
             "reason": f"workspace root {root} is not a directory",
         }
-    approver = _approver(root)
-    approver.elicit = _elicitor(ctx)
+
+    if prepared.root != root:
+        return {
+            "verdict": "REFUSED",
+            "exit_code": None,
+            "duration_s": 0.0,
+            "walltime_s": None,
+            "walltime_source": None,
+            "tail": "",
+            "log_path": None,
+            "reason": "workspace changed after approval was requested; refusing",
+        }
+
+    refusal = _approval_refusal(prepared, approval, path)
+
+    def approve(resolved: core.Resolved, digest: str, config: core.Config) -> str | None:
+        if refusal is not None:
+            return refusal
+        return prepared.approver.authorize(prepared.plan, resolved, digest, config, approved=True)
+
     tick_s = PROGRESS_TICK_S
 
     def work() -> dict:
-        return core.run_script(root, path, list(args or []), walltime_s, approver, _ticker(ctx), tick_s)
+        return core.run_script(root, path, list(args or []), walltime_s, approve, _ticker(ctx), tick_s)
 
     return await anyio.to_thread.run_sync(work)
 

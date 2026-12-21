@@ -95,6 +95,11 @@ make `run_task` ambiguous.
 
 **Caller-supplied arguments** go through `af-command/run_script`: a reviewed
 script under `AF_SCRIPT_DIRS`, the arguments passed per call, no label minted.
+Under the Copilot harness this is also the fallback when a subagent has no
+terminal (#612). In an asking approval mode, the call first returns an approval
+prompt naming the script and its content hash. The user answers it in the chat,
+and the same call then resumes. A declined prompt returns `REFUSED`: report it
+and do not retry through another route.
 Where that server is not registered, only the fixed `run_task` labels remain:
 report BLOCKED and ask the user to register it. `createAndRunTask` is removed
 for every agent and denied by `block-dangerous` (#60).
