@@ -9,3 +9,6 @@
   call the server re-checks script content, policy, mode and trust, and
   re-scans with the hook before anything runs. A declined prompt returns
   `REFUSED`. Only approvals given in mode `ask` are remembered.
+- The deploy registration check now recognizes Copilot's workspace-root
+  `.mcp.json`, so projects that already register `af-command` there do not
+  receive a false missing-registration note.

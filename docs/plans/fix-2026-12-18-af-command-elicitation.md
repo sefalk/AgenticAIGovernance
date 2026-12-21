@@ -84,7 +84,7 @@ The minimal probe (comment 7842184392) showed that resolver elicitation works th
 - **Exit criterion:** All three hold. Measured results:
   - The command suites pass against SDK 2.0.0, so `mcp>=2,<3` stands.
   - `lint: changed files` covers only `SRC_DIR`/`tests`, so ruff was run directly on `mcp-deploy`.
-  - The optional `.mcp.json` check in `af_command_note` is deferred.
+  - On 2026-12-21, `af_command_note` was extended to recognize workspace-root `.mcp.json`; a regression test was added.
 - **Status:** DONE
 
 ### 5. Live check and delivery
