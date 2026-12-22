@@ -245,14 +245,85 @@ try {
         } else {
             "Start-Sleep -Seconds 5; Write-Output '{}'"
         }
-        [IO.File]::WriteAllText($dispatcherPath, $fastDispatcher, $utf8)
-        [IO.File]::WriteAllText($timeoutGatePath, $timeoutGate, $utf8)
-        $r = Invoke-Gate $work (New-StopPayload 'documenter' 'documenter') $d
+        try {
+            [IO.File]::WriteAllText($dispatcherPath, $fastDispatcher, $utf8)
+            [IO.File]::WriteAllText($timeoutGatePath, $timeoutGate, $utf8)
+            $r = Invoke-Gate $work (New-StopPayload 'documenter' 'documenter') $d
+        } finally {
+            [IO.File]::WriteAllText($dispatcherPath, $originalDispatcher, $utf8)
+            [IO.File]::WriteAllText($timeoutGatePath, $originalTimeoutGate, $utf8)
+        }
         Add-Result "G27_${d}_an_inner_timeout_blocks_instead_of_passing" `
             ($fastDispatcher -ne $originalDispatcher -and (Get-Prop $r.Json 'decision') -eq 'block' -and
              (Get-Prop $r.Json 'reason') -match 'documenter gate failed.*timed out') "out=$($r.Out)"
-        [IO.File]::WriteAllText($dispatcherPath, $originalDispatcher, $utf8)
-        [IO.File]::WriteAllText($timeoutGatePath, $originalTimeoutGate, $utf8)
+
+        $dispatcherPath = Join-Path $work 'subagent-gate.py'
+        $originalDispatcher = [IO.File]::ReadAllText($dispatcherPath)
+        $fastDispatcher = [regex]::Replace($originalDispatcher, '(?m)^GATE_TIMEOUT_SECONDS = \d+$', 'GATE_TIMEOUT_SECONDS = 1')
+        $timeoutGatePath = Join-Path $work "documenter-stop.$(if ($d -eq 'sh') { 'sh' } else { 'ps1' })"
+        $originalTimeoutGate = [IO.File]::ReadAllText($timeoutGatePath)
+        $descendantHelperPath = Join-Path $work "descendant-$d.py"
+        $pidPath = Join-Path $work "descendant-$d.pid"
+        $markerPath = Join-Path $work "descendant-$d-late.marker"
+        $env:AF586_DESCENDANT_PID_PATH = $pidPath
+        $env:AF586_DESCENDANT_MARKER_PATH = $markerPath
+        $helperContents = @'
+import os
+import time
+
+with open(os.environ["AF586_DESCENDANT_PID_PATH"], "w", encoding="utf-8") as pid_file:
+    pid_file.write(str(os.getpid()))
+time.sleep(8)
+with open(os.environ["AF586_DESCENDANT_MARKER_PATH"], "w", encoding="utf-8") as marker_file:
+    marker_file.write("late")
+'@
+        [IO.File]::WriteAllText($descendantHelperPath, $helperContents, $utf8)
+        $bashHelperPath = $descendantHelperPath.Replace('\', '/')
+        $timeoutGate = if ($d -eq 'sh') {
+            "python `"$bashHelperPath`""
+        } else {
+            "& `"$python`" `"$descendantHelperPath`""
+        }
+        $descendantPid = 0
+        $descendantAlive = $false
+        $markerExists = $false
+        $elapsedSeconds = 0.0
+        $r = $null
+        try {
+            [IO.File]::WriteAllText($dispatcherPath, $fastDispatcher, $utf8)
+            [IO.File]::WriteAllText($timeoutGatePath, $timeoutGate, $utf8)
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            $r = Invoke-Gate $work (New-StopPayload 'documenter' 'documenter') $d
+            $clock.Stop()
+            $elapsedSeconds = $clock.Elapsed.TotalSeconds
+            if (Test-Path -LiteralPath $pidPath) {
+                [void][int]::TryParse((Get-Content -LiteralPath $pidPath -Raw).Trim(), [ref]$descendantPid)
+            }
+            if ($descendantPid -gt 0) {
+                $descendantAlive = $null -ne (Get-Process -Id $descendantPid -ErrorAction SilentlyContinue)
+            }
+            $markerExists = Test-Path -LiteralPath $markerPath
+        } finally {
+            if ($descendantPid -le 0 -and (Test-Path -LiteralPath $pidPath)) {
+                $pidText = Get-Content -LiteralPath $pidPath -Raw -ErrorAction SilentlyContinue
+                if ($pidText) {
+                    [void][int]::TryParse($pidText.Trim(), [ref]$descendantPid)
+                }
+            }
+            if ($descendantPid -gt 0 -and $descendantPid -ne $PID) {
+                Stop-Process -Id $descendantPid -Force -ErrorAction SilentlyContinue
+            }
+            Remove-Item Env:AF586_DESCENDANT_PID_PATH -ErrorAction SilentlyContinue
+            Remove-Item Env:AF586_DESCENDANT_MARKER_PATH -ErrorAction SilentlyContinue
+            [IO.File]::WriteAllText($dispatcherPath, $originalDispatcher, $utf8)
+            [IO.File]::WriteAllText($timeoutGatePath, $originalTimeoutGate, $utf8)
+        }
+        Add-Result "G28_${d}_timeout_terminates_descendant_without_pipe_drain" `
+            ($fastDispatcher -ne $originalDispatcher -and $elapsedSeconds -le 5 -and
+             (Get-Prop $r.Json 'decision') -eq 'block' -and
+             (Get-Prop $r.Json 'reason') -match 'documenter gate failed.*timed out' -and
+             $descendantPid -gt 0 -and -not $descendantAlive -and -not $markerExists) `
+            "elapsed=${elapsedSeconds}s descendantPid=$descendantPid alive=$descendantAlive marker=$markerExists out=$($r.Out)"
     }
 
     $hooks = Get-Content (Join-Path $ghDir 'hooks/agent-hooks.json') -Raw | ConvertFrom-Json
