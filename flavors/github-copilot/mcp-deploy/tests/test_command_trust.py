@@ -71,6 +71,19 @@ def _approve(approver: ct.Approver, root: Path, rel: str) -> str | None:
     return approver(resolved, cc.content_hash(resolved.path), config)
 
 
+def _authorize(
+    approver: ct.Approver,
+    root: Path,
+    rel: str,
+    plan: ct.ApprovalPlan,
+    *,
+    approved: bool = True,
+) -> str | None:
+    config = cc.load_config(root)
+    resolved = cc.resolve_script(root, config, rel)
+    return approver.authorize(plan, resolved, cc.content_hash(resolved.path), config, approved)
+
+
 # ── trust store ────────────────────────────────────────────────────────────
 
 
@@ -184,6 +197,57 @@ def test_ask_always_asks_every_time(tmp_path: Path) -> None:
     _approve(approver, root, f"{AGENT_DIR}/a.py")
     _approve(approver, root, f"{AGENT_DIR}/a.py")
     assert len(elicit.prompts) == 2
+
+
+def test_authorize_rejects_changed_script_content(tmp_path: Path) -> None:
+    root = _workspace(tmp_path)
+    script = _script(root, f"{AGENT_DIR}/a.py")
+    approver = _approver(root, tmp_path, None)
+    plan = approver.prepare(f"{AGENT_DIR}/a.py")
+    script.write_text("print('changed')\n", encoding="utf-8")
+
+    reason = _authorize(approver, root, f"{AGENT_DIR}/a.py", plan)
+
+    assert reason is not None
+    assert "content changed" in reason
+    assert not approver.store.is_trusted(f"{AGENT_DIR}/a.py", cc.content_hash(script))
+
+
+def test_authorize_rejects_changed_approval_policy(tmp_path: Path) -> None:
+    root = _workspace(tmp_path)
+    rel = f"{AGENT_DIR}/a.py"
+    _script(root, rel)
+    approver = _approver(root, tmp_path, None)
+    plan = approver.prepare(rel)
+    (root / ".github" / "af-env.conf").write_text("AF_SCRIPT_APPROVAL=ask-always\n", encoding="utf-8")
+
+    reason = _authorize(approver, root, rel, plan)
+
+    assert reason is not None
+    assert "policy changed" in reason
+    assert not approver.store.is_trusted(rel, plan.digest or "")
+
+
+def test_authorize_rescans_content_before_execution(tmp_path: Path) -> None:
+    root = _workspace(tmp_path)
+    rel = f"{AGENT_DIR}/a.py"
+    _script(root, rel)
+    approver = _approver(root, tmp_path, None)
+    plan = approver.prepare(rel)
+
+    assert _authorize(approver, root, rel, plan) is None
+    assert [root / rel, root / rel] == SCAN_CALLS
+
+
+def test_only_ask_mode_persists_approval(tmp_path: Path) -> None:
+    root = _workspace(tmp_path, "AF_SCRIPT_APPROVAL=ask-always\n")
+    rel = f"{AGENT_DIR}/a.py"
+    _script(root, rel)
+    approver = _approver(root, tmp_path, None)
+    plan = approver.prepare(rel)
+
+    assert _authorize(approver, root, rel, plan) is None
+    assert not approver.store.is_trusted(rel, plan.digest or "")
 
 
 def test_a_content_scan_deny_refuses_even_in_autonomous(tmp_path: Path) -> None:

@@ -17,7 +17,7 @@ The trust store lives outside the workspace, under the user profile, so an
 agent's file edits cannot approve its own script.
 """
 
-# copilot:generated | coordinator | 2026-10-19
+# copilot:generated | coordinator | 2026-12-18
 
 from __future__ import annotations
 
@@ -27,13 +27,27 @@ import os
 import subprocess
 import sys
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
+from . import command_core as core
 from .command_core import Config, Resolved
 
 Elicit = Callable[[str], "bool | None"]
 Scanner = Callable[[Path, Path], "str | None"]
 HOOK_TIMEOUT_S = 60
+
+
+@dataclass(frozen=True)
+class ApprovalPlan:
+    """The policy and script identity that an approval response is bound to."""
+
+    resolved: Resolved | None
+    digest: str | None
+    config: Config | None
+    mode: str | None
+    needs_approval: bool
+    reason: str | None
 
 
 def default_store_base() -> Path:
@@ -158,6 +172,82 @@ class Approver:
         self.elicit = elicit
         self.scanner = scanner
         self._scans: dict[str, str | None] = {}
+
+    def prepare(self, path: str) -> ApprovalPlan:
+        """Resolve the script and determine whether an approval is required.
+
+        Notes
+        -----
+        copilot:modified | coordinator | 2026-12-18 | bind approval to script and policy
+        """
+        config = core.load_config(self.root)
+        try:
+            resolved = core.resolve_script(self.root, config, path)
+        except core.Refused as exc:
+            return ApprovalPlan(None, None, config, None, False, str(exc))
+
+        digest = core.content_hash(resolved.path)
+        mode = effective_mode(self.root, resolved, config)
+        if mode == "off":
+            reason = f"'{resolved.rel}' may not run: approval mode is off for {resolved.folder}"
+            return ApprovalPlan(resolved, digest, config, mode, False, reason)
+
+        if mode != "reviewed":
+            if digest not in self._scans:
+                self._scans[digest] = self.scanner(self.root, resolved.path)
+            if (reason := self._scans[digest]) is not None:
+                return ApprovalPlan(resolved, digest, config, mode, False, reason)
+
+        needs_approval = not (
+            mode in {"reviewed", "autonomous"} or (mode == "ask" and self.store.is_trusted(resolved.rel, digest))
+        )
+        return ApprovalPlan(resolved, digest, config, mode, needs_approval, None)
+
+    def authorize(
+        self,
+        plan: ApprovalPlan,
+        resolved: Resolved,
+        digest: str,
+        config: Config,
+        approved: bool,
+    ) -> str | None:
+        """Revalidate the plan and approval immediately before executing a script.
+
+        Notes
+        -----
+        copilot:modified | coordinator | 2026-12-18 | recheck identity, policy, trust, and hooks
+        """
+        if plan.reason is not None:
+            return plan.reason
+        if plan.resolved is None or plan.config is None or plan.mode is None or plan.digest is None:
+            return "approval plan is incomplete; refusing"
+        if resolved.rel != plan.resolved.rel or resolved.path != plan.resolved.path or digest != plan.digest:
+            return "script identity or content changed after approval was requested; refusing"
+
+        current_config = core.load_config(self.root)
+        if current_config != plan.config:
+            return "script approval policy changed after approval was requested; refusing"
+
+        current_mode = effective_mode(self.root, resolved, current_config)
+        if current_mode != plan.mode:
+            return "script approval mode changed after approval was requested; refusing"
+        if current_mode == "off":
+            return f"'{resolved.rel}' may not run: approval mode is off for {resolved.folder}"
+
+        if current_mode != "reviewed" and (reason := self.scanner(self.root, resolved.path)) is not None:
+            return reason
+
+        needs_approval = not (
+            current_mode in {"reviewed", "autonomous"}
+            or (current_mode == "ask" and self.store.is_trusted(resolved.rel, digest))
+        )
+        if needs_approval != plan.needs_approval:
+            return "script trust changed after approval was requested; refusing"
+        if needs_approval and not approved:
+            return f"'{resolved.rel}' declined by the user"
+        if needs_approval and current_mode == "ask":
+            self.store.add(resolved.rel, digest)
+        return None
 
     def __call__(self, resolved: Resolved, digest: str, config: Config) -> str | None:
         mode = effective_mode(self.root, resolved, config)

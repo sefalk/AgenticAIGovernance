@@ -165,9 +165,23 @@ because the agent files grant `af-command/run_script` and `af-command/list_scrip
 - **Approval:** `AF_SCRIPT_APPROVAL` = `off | ask | ask-always | autonomous`.
   `ask` prompts once per script content through MCP elicitation and remembers
   the answer in a per-user store outside the workspace
-  (`%LOCALAPPDATA%\af-command-mcp\trust`, XDG state elsewhere). Without
-  elicitation the asking modes refuse. Every mode but `reviewed` first runs
-  the script text through the project's `block-dangerous` hook.
+  (`%LOCALAPPDATA%\af-command-mcp\trust`, XDG state elsewhere). Every mode but
+  `reviewed` first runs the script text through the project's
+  `block-dangerous` hook.
+- **How the prompt travels (#612):** the approval uses resolver elicitation
+  (`Resolve`/`Elicit`, protocol `2026-07-28`). The first `run_script` call
+  returns an input request that names the script and its content hash. The
+  client shows it and resumes the same call with the answer. The legacy
+  server-to-client `elicitation/create` request is not used, because the
+  Copilot transport has no back channel for it. On the resumed call the
+  server re-checks script content, policy, mode and trust, and re-scans with
+  the hook before anything runs. Failure modes:
+  - a client without elicitation support gets an MCP error;
+  - cancelling leaves the request unanswered and nothing runs;
+  - declining returns `REFUSED`;
+  - a script that changed between prompt and answer is asked about again,
+    and nothing runs on the stale answer.
+  Only an approval given in mode `ask` is remembered.
 - **Walltime:** an upper bound, not a duration: the call returns when the
   script exits. Default: twice the slowest of the last five passing runs
   (floor 30 s), else the suite budget, else `AF_SCRIPT_WALLTIME_DEFAULT`;

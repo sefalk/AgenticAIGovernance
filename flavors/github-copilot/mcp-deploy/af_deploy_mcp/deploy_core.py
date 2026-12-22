@@ -964,7 +964,8 @@ HARNESS_NOTE = [
 AF_COMMAND_NOTE = [
     "  NOTE    af-command is not registered -- argument-bearing script runs have no route (#445, #60):",
     '          add "af-command": {"type": "stdio", "command": "<venv>/Scripts/af-command-mcp.exe"} under',
-    "          servers in .vscode/mcp.json or settings.mcp.servers in your .code-workspace",
+    "          servers in workspace .mcp.json (Copilot), .vscode/mcp.json, or",
+    "          settings.mcp.servers in your .code-workspace",
     "          (a user-level registration is not visible from here)",
 ]
 
@@ -974,7 +975,7 @@ _AF_COMMAND_KEY = re.compile(r'"af-command"\s*:\s*\{')
 
 def af_command_note(target_dir: Path) -> list[str]:
     """The note a project gets while no file it is likely opened with registers af-command."""
-    candidates = [target_dir / ".vscode" / "mcp.json"]
+    candidates = [target_dir / ".mcp.json", target_dir / ".vscode" / "mcp.json"]
     candidates += sorted(target_dir.glob("*.code-workspace")) + sorted(target_dir.parent.glob("*.code-workspace"))
     for path in candidates:
         if path.is_file() and _AF_COMMAND_KEY.search(path.read_text(encoding="utf-8", errors="replace")):
