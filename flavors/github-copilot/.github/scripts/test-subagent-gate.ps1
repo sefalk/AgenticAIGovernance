@@ -324,18 +324,58 @@ with open(os.environ["AF586_DESCENDANT_MARKER_PATH"], "w", encoding="utf-8") as 
              (Get-Prop $r.Json 'reason') -match 'documenter gate failed.*timed out' -and
              $descendantPid -gt 0 -and -not $descendantAlive -and -not $markerExists) `
             "elapsed=${elapsedSeconds}s descendantPid=$descendantPid alive=$descendantAlive marker=$markerExists out=$($r.Out)"
+
+        $dispatcherPath = Join-Path $work 'subagent-gate.py'
+        $originalDispatcher = [IO.File]::ReadAllText($dispatcherPath)
+        $fastDispatcher = [regex]::Replace($originalDispatcher, '(?m)^GATE_TIMEOUT_SECONDS = \d+$', 'GATE_TIMEOUT_SECONDS = 1')
+        $windowsHost = [System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT
+        if ($windowsHost) {
+            $killPattern = '(?ms)^def _kill_windows_process_tree\(proc: subprocess\.Popen\[bytes\]\) -> None:\r?\n.*?(?=^def _kill_posix_process_group)'
+            $killStub = "def _kill_windows_process_tree(proc: subprocess.Popen[bytes]) -> None:`n    raise OSError('simulated process-tree termination failure')`n`n"
+        } else {
+            $killPattern = '(?ms)^def _kill_posix_process_group\(proc: subprocess\.Popen\[bytes\]\) -> None:\r?\n.*?(?=^def _kill_direct_process)'
+            $killStub = "def _kill_posix_process_group(proc: subprocess.Popen[bytes]) -> None:`n    raise OSError('simulated process-tree termination failure')`n`n"
+        }
+        $failureDispatcher = [regex]::Replace($fastDispatcher, $killPattern, $killStub)
+        $timeoutGatePath = Join-Path $work "documenter-stop.$(if ($d -eq 'sh') { 'sh' } else { 'ps1' })"
+        $originalTimeoutGate = [IO.File]::ReadAllText($timeoutGatePath)
+        $timeoutGate = if ($d -eq 'sh') {
+            'exec python -c "import time; time.sleep(5)"'
+        } else {
+            "Start-Sleep -Seconds 5; Write-Output '{}'"
+        }
+        $r = $null
+        try {
+            [IO.File]::WriteAllText($dispatcherPath, $failureDispatcher, $utf8)
+            [IO.File]::WriteAllText($timeoutGatePath, $timeoutGate, $utf8)
+            $r = Invoke-Gate $work (New-StopPayload 'documenter' 'documenter') $d
+        } finally {
+            [IO.File]::WriteAllText($dispatcherPath, $originalDispatcher, $utf8)
+            [IO.File]::WriteAllText($timeoutGatePath, $originalTimeoutGate, $utf8)
+        }
+        Add-Result "G29_${d}_failed_tree_termination_blocks_closed" `
+            ($failureDispatcher -ne $fastDispatcher -and (Get-Prop $r.Json 'decision') -eq 'block' -and
+             (Get-Prop $r.Json 'reason') -match 'process-tree termination could not be verified') "out=$($r.Out)"
     }
 
     $hooks = Get-Content (Join-Path $ghDir 'hooks/agent-hooks.json') -Raw | ConvertFrom-Json
     $template = Get-Content (Join-Path $ghDir 'hooks/subagent-gate.json.template') -Raw | ConvertFrom-Json
-    Add-Result 'R1_dispatcher_registration_stays_inactive_until_live_acceptance' `
-        (($hooks | ConvertTo-Json -Depth 10) -notmatch 'subagent-gate' -and $template.hooks.subagentStop[0].args[0] -match 'subagent-gate\.py') 'production registration and native template'
+    $dispatcherHook = $template.hooks.subagentStop[0]
+    $hasExecField = $null -ne $dispatcherHook.PSObject.Properties['exec']
+    $hasArgsField = $null -ne $dispatcherHook.PSObject.Properties['args']
+    Add-Result 'R1_dispatcher_template_uses_measured_command_fields_and_stays_inactive' `
+        (($hooks | ConvertTo-Json -Depth 10) -notmatch 'subagent-gate' -and
+            $dispatcherHook.type -eq 'command' -and
+            $dispatcherHook.bash -eq 'python .github/hooks/scripts/subagent-gate.py' -and
+            $dispatcherHook.powershell -eq 'python .github\hooks\scripts\subagent-gate.py' -and
+            -not $hasExecField -and -not $hasArgsField) `
+        'registration stays inactive; template uses the observed Agent Host command schema'
     $dispatcherText = Get-Content (Join-Path $hookScripts 'subagent-gate.py') -Raw
     $innerTimeoutMatch = [regex]::Match($dispatcherText, '(?m)^GATE_TIMEOUT_SECONDS\s*=\s*(\d+)\s*$')
     $innerTimeout = if ($innerTimeoutMatch.Success) { [int]$innerTimeoutMatch.Groups[1].Value } else { 0 }
     $hostTimeout = [int]$template.hooks.subagentStop[0].timeoutSec
-    Add-Result 'R3_inner_timeout_stays_10_seconds_below_host_timeout' `
-        ($innerTimeout -gt 0 -and $hostTimeout -ge ($innerTimeout + 10)) "inner=${innerTimeout}s host=${hostTimeout}s"
+    Add-Result 'R3_inner_timeout_is_60_seconds_with_host_headroom' `
+        ($innerTimeout -eq 60 -and $hostTimeout -ge ($innerTimeout + 10)) "inner=${innerTimeout}s host=${hostTimeout}s"
 
     $scoped = @(foreach ($role in 'implementer', 'test-writer', 'refactorer', 'documenter', 'compliance-checker') {
             $text = Get-Content (Join-Path $ghDir "agents/$role.agent.md") -Raw

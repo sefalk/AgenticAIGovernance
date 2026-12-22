@@ -11,8 +11,10 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -20,8 +22,10 @@ from _baseline import AGENT_ID
 from _native_adapter import _snake, translate
 
 ROLES = frozenset({"implementer", "test-writer", "refactorer", "documenter", "compliance-checker"})
-# Keep this at least 10 seconds below timeoutSec in subagent-gate.json.template.
-GATE_TIMEOUT_SECONDS = 290
+# The measured 60-second budget leaves room for cleanup and one retry
+# before the host's 300-second deadline.
+GATE_TIMEOUT_SECONDS = 60
+PROCESS_TERMINATION_TIMEOUT_SECONDS = 10
 RETRY_NOTE = (
     " Your next final message replaces your previous result: restate your complete result, including the Gate Summary."
 )
@@ -152,6 +156,67 @@ def _claim(receipts: Path, key: str, role: str) -> dict[str, Any] | None:
     return None
 
 
+def _kill_windows_process_tree(proc: subprocess.Popen[bytes]) -> None:
+    taskkill = shutil.which("taskkill")
+    if not taskkill:
+        raise OSError("taskkill utility was not found")
+    try:
+        done = subprocess.run(
+            [taskkill, "/T", "/F", "/PID", str(proc.pid)],
+            capture_output=True,
+            timeout=PROCESS_TERMINATION_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise OSError(f"taskkill failed ({exc})") from exc
+    if done.returncode:
+        detail = (done.stderr or done.stdout).decode("utf-8", errors="replace").strip()[:400]
+        raise OSError(f"taskkill exited {done.returncode}: {detail}")
+
+
+def _kill_posix_process_group(proc: subprocess.Popen[bytes]) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except OSError as exc:
+        raise OSError(f"process-group termination failed ({exc})") from exc
+
+
+def _kill_direct_process(proc: subprocess.Popen[bytes]) -> None:
+    if proc.poll() is not None:
+        return
+    proc.kill()
+    try:
+        proc.wait(timeout=PROCESS_TERMINATION_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        raise OSError("role gate process did not exit after forced termination") from None
+
+
+def _wait_for_process_tree(proc: subprocess.Popen[bytes]) -> None:
+    try:
+        proc.wait(timeout=PROCESS_TERMINATION_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired as exc:
+        _kill_direct_process(proc)
+        raise OSError("role gate process survived process-tree termination") from exc
+
+
+def _terminate_process_tree(proc: subprocess.Popen[bytes]) -> None:
+    """Terminate a timed-out role gate and report any unverified cleanup."""
+    try:
+        if os.name == "nt":
+            _kill_windows_process_tree(proc)
+        else:
+            _kill_posix_process_group(proc)
+    except OSError as exc:
+        try:
+            _kill_direct_process(proc)
+        except OSError as kill_error:
+            raise OSError(f"process-tree termination failed ({exc}); direct kill failed ({kill_error})") from kill_error
+        raise OSError(f"process-tree termination could not be verified ({exc})") from exc
+    _wait_for_process_tree(proc)
+
+
 def _run_gate(payload: dict[str, Any], gate: Path, shell: str) -> dict[str, Any]:
     if not gate.is_file():
         raise ValueError(f"{gate.name} is missing")
@@ -170,19 +235,40 @@ def _run_gate(payload: dict[str, Any], gate: Path, shell: str) -> dict[str, Any]
         # System32's WSL launcher before Git Bash, which then fails silently.
         else [shutil.which("bash") or "bash", str(gate)]
     )
-    done = subprocess.run(
-        command,
-        input=json.dumps(payload).encode(),
-        capture_output=True,
-        timeout=GATE_TIMEOUT_SECONDS,
-        check=False,
-    )
-    if done.stderr:
-        sys.stderr.buffer.write(done.stderr)
-    if done.returncode:
-        detail = done.stderr.decode("utf-8", errors="replace").strip()[:400]
-        raise ValueError(f"role gate exited {done.returncode}: {detail}")
-    return _gate_verdict(done.stdout)
+    with (
+        tempfile.TemporaryFile() as stdin_file,
+        tempfile.TemporaryFile() as stdout_file,
+        tempfile.TemporaryFile() as stderr_file,
+    ):
+        stdin_file.write(json.dumps(payload).encode())
+        stdin_file.flush()
+        stdin_file.seek(0)
+        options: dict[str, Any] = {
+            "stdin": stdin_file,
+            "stdout": stdout_file,
+            "stderr": stderr_file,
+        }
+        if os.name == "nt":
+            options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+        else:
+            options["start_new_session"] = True
+        proc = subprocess.Popen(command, **options)
+        try:
+            proc.wait(timeout=GATE_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            _terminate_process_tree(proc)
+            raise
+
+        stdout_file.seek(0)
+        stderr_file.seek(0)
+        stdout = stdout_file.read()
+        stderr = stderr_file.read()
+        if stderr:
+            sys.stderr.buffer.write(stderr)
+        if proc.returncode:
+            detail = stderr.decode("utf-8", errors="replace").strip()[:400]
+            raise ValueError(f"role gate exited {proc.returncode}: {detail}")
+        return _gate_verdict(stdout)
 
 
 def dispatch(raw: bytes, gate_dir: Path, receipts: Path, shell: str) -> dict[str, Any]:

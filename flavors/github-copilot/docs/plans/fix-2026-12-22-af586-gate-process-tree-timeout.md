@@ -4,7 +4,7 @@
 
 **Workflow:** Bug Fix
 **Branch:** `agent/586-stop-tree-timeout`
-**Status:** APPROVED
+**Status:** COMPLETED
 **AF Version:** 1.28.6
 
 ## Context
@@ -19,37 +19,46 @@ The #586 dispatcher uses `subprocess.run(capture_output=True, timeout=...)` on W
 
 ## Scope Assessment
 
-- **Files affected:** 4
+- **Files affected:** 5
 - **Layers touched:** framework hook/orchestration and its regression suite
 - **Complexity tier:** Standard
 - **Estimated size:** small (1 subtask)
-- **Not in scope:** production hook activation, changing the shipped template timeout, changing unrelated guards, Bash-host live claims, Local release policy, and editing the shared main checkout.
-- **Risks:** platform-specific descendant termination; a failed tree kill must remain a blocking unknown, not be reported as a successful timeout verdict. Validate Windows and POSIX behavior independently.
+- **Not in scope:** production hook activation, changing the shipped template timeout, changing unrelated guards, Local release policy, and editing the shared main checkout.
+- **Risks:** platform-specific descendant termination; a failed tree kill must remain a blocking unknown, not be reported as a successful timeout verdict. The command-hook schema must match the target Agent Host.
 
-## Current Baseline
+## Current Baseline (optional)
 
 - Windows host: 60 concurrent real-gate results passed at concurrency 1/2/5; burst p95 10.338s, max 10.481s.
 - Slow test-writer fixture: 64s child delay; internal 290s deadline returned at 72.914s. A 60s inner candidate returned its block only at 72.921s because descendants kept captured pipes open, missing a 70s outer deadline.
 - Isolated process test: a two-second `subprocess.run(capture_output=True)` timeout returned in 6.422s with an inherited six-second grandchild, versus 2.031s when the grandchild did not inherit the pipes.
 - Existing dispatcher regression: 63/63 passed, but does not cover descendant cleanup.
 
+- The disposable Windows fixture's complete suite passed through `run-tests.ps1 -Scope all` (1/1 fixture test). This is fixture evidence, not the AF repository's full-suite result.
+- Normal real-gate load passed all verdict and receipt checks: serial (10 calls) p95/max 6.225s; paired (10) 7.057s; five-way burst at 290s (20) p95 11.214s, max 12.047s; five-way burst at the 60s candidate (20) p95 10.349s, max 10.973s.
+- Slow test-writer control: the 290s baseline completed in 71.922s and wrote its completion marker. The 60s candidate returned a blocking timeout in 60.979s; its completion marker was absent. Both receipts were valid and stderr was empty.
+- The focused dispatcher regression passed 67/67, including simulated process-tree termination failure on both command dialects. `test-hooks.ps1 -Verbose` exited 1: 753 passed, 1 failed (`test-writer-pretooluse confines a write without starting Python`; observed `{}` and `started=False`). The failing case and hook are outside this diff; no baseline run was made, so it is not classified as pre-existing. The full AF suite remains blocked by the shared-venv guard; it was not bypassed.
+- Disposable isolated VS Code Agent Host control passed with the candidate dispatcher and 300-second outer timeout: native stop payload was `test-writer`; first hook returned `decision:block` after 60.421s, the host retried once, and the retry returned no decision after 0.797s. The attempt log was `first`, `retry`; the session completed in 96.037s. The delayed descendant PID was no longer running and its marker was absent. `test-hooks-integration.ps1` passed with two complete `subagentStop` pairs (max 61.240s), zero failures/unmatched events, and no approval request.
+- The first isolated run with `exec`/`args` produced no dispatcher trace; changing only the scratch registration to the observed `bash`/`powershell` command fields invoked it. The inactive template now uses that measured schema. All live control files were in session scratch; the existing Probe checkout and permanent registration were untouched.
+- These are local process/load and disposable Agent Host measurements, not a production activation or deployment.
+
 ## Subtasks
 
 ### 1. Bound process-tree termination on timeout
 
 - **Action:** Replace the pipe-draining `subprocess.run` path with bounded process waiting, file-backed standard streams, and explicit process-tree termination on timeout. Retain the original gate verdict on normal completion; if termination cannot be verified, return the existing fail-closed unknown-gate block. Reduce the inner deadline to 60 seconds only after loaded measurements confirm headroom; keep the outer timeout at 300 seconds and registration inactive.
-- **Files:** `.github/hooks/scripts/subagent-gate.py`, `.github/scripts/test-subagent-gate.ps1`, `changelog.d/586-workspace-subagent-gate.md`
+- **Files:** `.github/hooks/scripts/subagent-gate.py`, `.github/hooks/subagent-gate.json.template`, `.github/scripts/test-subagent-gate.ps1`, `changelog.d/586-workspace-subagent-gate.md`
 - **Layer:** framework hook/orchestration
 - **Acceptance criteria:**
   - A focused Windows regression with a one-second test deadline and a descendant holding inherited stdout/stderr returns a blocking verdict within five seconds total; the descendant is no longer running and its delayed marker is absent.
   - Under the existing five-way load profile, all normal gates pass with p95 and maximum latency at or below 15 seconds. The 64-second delayed gate blocks within 70 seconds, including process-tree termination.
   - A disposable Agent Host parent-control with the 60-second inner and existing 300-second outer deadlines delivers the block, performs exactly one retry, and finishes within 140 seconds; the delayed descendant is absent. This is validation only, not hook activation.
+  - The inactive registration template uses the command fields verified in the target Agent Host; production registration remains inactive.
   - Existing dispatcher output, receipts, role routing, and malformed/non-AF behavior remain unchanged; failed or indeterminate tree termination returns a blocking unknown verdict.
   - Windows PowerShell and available Bash-dialect regression cases pass. The existing native registration stays inactive and the shipped outer timeout stays 300 seconds.
 - **Exit criterion:** the focused descendant regression, full dispatcher suite, and loaded/host control measurements meet the stated limits without activating production registration.
 - **Tests needed:** deterministic process-tree regression with a short inner deadline and live child marker; existing test-subagent-gate scenarios; deployed fixture timeout/retry control.
 - **Dependencies:** none.
-- **Status:** TODO
+- **Status:** COMPLETED
 
 ## Quality Gates
 
@@ -58,7 +67,7 @@ The #586 dispatcher uses `subprocess.run(capture_output=True, timeout=...)` on W
 | Regression suite | Existing dispatcher cases plus a descendant-held-output timeout case pass on Windows | HARD |
 | Termination error handling | Failed or indeterminate process-tree termination returns a blocking unknown verdict | HARD |
 | Loaded host control | Block reaches parent, one retry completes within 140 seconds, and no descendant remains | HARD |
-| Scope and compatibility | Registration stays inactive; outer timeout and role payloads remain unchanged | SOFT |
+| Scope and compatibility | Registration stays inactive; measured template schema, outer timeout and role payloads remain unchanged | SOFT |
 
 - **Suggested workflow:** Full TDD
 - **Skills consulted:** `tdd-orchestration`, `unit-testing`, `test-execution`, `performance-testing`, `git-workflow`, `git-worktrees`, `work-item-state`
@@ -70,10 +79,17 @@ The #586 dispatcher uses `subprocess.run(capture_output=True, timeout=...)` on W
 
 ### Open Findings
 
-- None. The live fail-open result is the reason for this focused, gated implementation; it is not acceptance evidence for a production rollout.
+- `test-hooks.ps1 -Verbose` has one failure outside the changed files; it was not reproduced against the baseline. Keep it visible without expanding #586 to unrelated hook behavior.
+- The existing Probe checkout contains extensive untracked deployment files and was not edited; the parent-control ran only in a disposable scratch workspace.
+- The live fail-open result is the reason for this focused, gated implementation; it is not acceptance evidence for a production rollout.
+- The final focused regression passed 67/67. The unrelated hook-suite failure and full-suite shared-venv block remain visible and were not bypassed.
 
 ## Change Log
 
 | Date | Agent | Change |
 |---|---|---|
 | 2026-12-22 | planner | Initial plan created; acceptance criteria quantify process and host deadlines. |
+| 2026-12-22 | coordinator | Process-tree load met the latency and 64s-block criteria; selected the measured 60s internal deadline. Agent Host parent-control remains pending. |
+| 2026-12-22 | coordinator | Recorded focused and hook-suite results; hook suite has one unrelated failure, full suite remains blocked, and host parent-control is still pending. |
+| 2026-12-22 | coordinator | Completed isolated host parent-control and aligned the inactive registration template to the measured command schema. |
+| 2026-12-22 | coordinator | Passed the final 67-case dispatcher suite, including fail-closed process-tree termination errors; finalized scoped acceptance with broad-suite limitations retained. |

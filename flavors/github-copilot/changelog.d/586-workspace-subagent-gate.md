@@ -8,7 +8,9 @@
   remains a template pending fresh role-policy live acceptance; directly
   selected agents retain their frontmatter. CLI duplication, subagent
   PreToolUse delivery and Copilot transcript readers are not covered.
-- **Dispatcher timeout safety (#586).** The internal 290-second gate limit is
-  regression-pinned to remain at least 10 seconds below the template's
-  `timeoutSec: 300`; an internal timeout is verified to return a blocking
-  verdict before the host's outer timeout can silently pass it.
+- **Dispatcher timeout safety (#586).** The measured 60-second internal gate
+  deadline leaves room for process-tree cleanup and one retry before the
+  template's unchanged `timeoutSec: 300`. Timed-out gates are terminated as a
+  process tree; unverified cleanup remains fail-closed. The inactive template
+  uses the command fields exercised by the disposable VS Code Agent Host
+  control; production registration remains inactive.
