@@ -48,8 +48,16 @@ coordinator stays unpinned.
 | `AF_MODEL_TIER_BALANCED` | planner, implementer, test-critic |
 | `AF_MODEL_TIER_EFFICIENT` | test-writer, refactorer, documenter, researcher, compliance-checker, `ado-*` workers |
 
-Format: `Model Name (vendor)`; comma-separated entries become a prioritized
-array. Blank = deploy's curated built-in default.
+Format: Copilot runtime model IDs — the catalogue `id`, e.g.
+`claude-sonnet-5.5`. Comma-separated entries become a YAML list in fallback
+order; the host skips an unresolvable entry silently, which is why deploy runs
+a catalogue check (#421). Blank = deploy's curated built-in default.
+
+A project value in the older display-name format (`Claude Sonnet 5.5
+(copilot)`) is still accepted: the check prints a HINT naming the runtime ID,
+and deploy never rewrites your `af-env.conf`. The VS Code **Local** agent mode
+documents display names as its format; whether it resolves runtime IDs is not
+measured. Local support is scheduled for removal in February 2027.
 
 Each tier also sets the subagent's `reasoning-effort:` (#557). Without it a
 subagent runs at the effort of the chat that called it.

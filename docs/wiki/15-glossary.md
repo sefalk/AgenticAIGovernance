@@ -36,7 +36,8 @@ sources: [core/L1_Framework_Architecture.md, core/L1_Core_Principles.md, flavors
 | **Curation** | The post-deploy step (`/af-curate-skills`) that activates only the skills matching the project's stack and moves the rest to `_available/`. |
 | **DEACTIVATED** | Deploy classification for a skill the framework ships but the project deliberately turned off — never re-created. See [Deployment](12-deployment.md). |
 | **Managed Region** | An `AF:MANAGED:{name}` block inside a framework file whose body is project-owned; deploy transplants it instead of raising a CONFLICT. |
-| **Model Tier** | `PREMIUM` / `BALANCED` / `EFFICIENT` — the model list a subagent is deployed with (`AF_MODEL_TIER_*`). |
+| **Model Tier** | `PREMIUM` / `BALANCED` / `EFFICIENT` — the list of Copilot runtime model IDs (e.g. `claude-sonnet-5.5`) a subagent is deployed with (`AF_MODEL_TIER_*`). |
+| **modelSelectionSource** | Field of a session's `subagent.completed` event: `agent_definition_default` = the agent file's role pin, `explicit_override` = the coordinator's per-call `model`. |
 | **Payload** | The set of deployable framework files; the MCP server can carry it bundled in a wheel or fetch it hash-pinned from a remote URL. |
 | **Orphan** | A baselined framework file left behind by a rename or manifest change; found via `list_orphans`. |
 | **AF** | Agent Framework — the abbreviation used inside the `github-copilot` flavor for its own deployable package. |

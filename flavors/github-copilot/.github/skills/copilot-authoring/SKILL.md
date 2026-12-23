@@ -60,8 +60,8 @@ tools: ['edit/editFiles', 'execute/runTests']
 ### Model Assignment (Tier Placeholders)
 
 Subagents pin their model via a **tier placeholder** that the deploy resolves to
-a concrete model list. The **coordinator stays unpinned** (no `model:` field) so
-it inherits the user's model picker.
+a concrete model list. The **coordinator stays unpinned** (no `model:` field):
+the human picks the main session model in the model picker.
 
 ```yaml
 ---
@@ -73,19 +73,25 @@ model: __AF_TIER_BALANCED__
 - Tokens: `__AF_TIER_PREMIUM__`, `__AF_TIER_BALANCED__`, `__AF_TIER_EFFICIENT__`.
 - The deploy replaces the token with the target's `AF_MODEL_TIER_*` override,
   else `AF_MODEL_DEFAULT_*` from the framework `af-env.conf` (its only home).
-  A multi-entry list becomes a prioritized YAML array — VS Code tries each until
-  one is available (drift-resilient).
+  A multi-entry list becomes a YAML list in fallback order (drift-resilient).
 - **Curating drift:** when the model line-up changes, edit
   `AF_MODEL_DEFAULT_*` in the framework `af-env.conf` and re-deploy — never
   edit each agent.
 - Tiers: PREMIUM = deep reasoning (arbiter, code-critic); BALANCED = planner,
   implementer, test-critic; EFFICIENT = concrete tasks (test-writer, refactorer,
   documenter, researcher, compliance-checker, ado-* workers).
+- **Per-call override:** the coordinator may pass `model` on a `task` call per
+  `tdd-orchestration` § 3a; the agent's `reasoning-effort` stays unchanged.
+- **Which model applied:** `modelSelectionSource` in the session's
+  `subagent.completed` event — `agent_definition_default` = the role pin,
+  `explicit_override` = the coordinator's per-call `model`.
 
-Model names use the format `Model Name (vendor)` — e.g. `Claude Sonnet 5.5
-(copilot)`, `Claude Haiku 5.5 (copilot)`. A raw
-array works where a tier placeholder is not appropriate; VS Code tries each
-entry in order. With no `model:` field the user's current selection is used.
+Entries are Copilot **runtime model IDs** (the catalogue `id`, e.g.
+`claude-sonnet-5.5`); a raw `model:` array of IDs also works. The host skips an
+unresolvable entry silently — hence the deploy-time catalogue check (#421). A
+display-name override (`Claude Sonnet 5.5 (copilot)`) still passes, with a HINT
+naming the ID. Local agent mode documents display names; ID resolution there
+is unmeasured. With no `model:` field the user's selection is used.
 
 | Worker Type | Model Strategy |
 |---|---|

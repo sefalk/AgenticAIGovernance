@@ -91,7 +91,7 @@ Before saving any `.agent.md`, `.prompt.md`, or `.instructions.md` file:
 - [ ] Extension tools use full `<server>/<toolName>` format
 - [ ] `applyTo` globs use forward slashes and `**` patterns
 - [ ] `infer` not used (deprecated — use `user-invocable` + `disable-model-invocation`)
-- [ ] Model arrays use exact model names with vendor suffix: `Model Name (copilot)`
+- [ ] Model arrays use Copilot runtime model IDs (catalogue `id`, e.g. `claude-sonnet-5.5`)
 
 ### Before widening an `applyTo` to `**`
 
