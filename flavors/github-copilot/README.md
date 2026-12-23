@@ -522,10 +522,10 @@ in their `.agent.md` YAML frontmatter. These fire only when that agent is active
 Requires `chat.useCustomAgentHooks: true` in `.vscode/settings.json`.
 
 Frontmatter `Stop`/`SubagentStop` commands did not execute in the measured
-VS Code Copilot task-subagent path (#586). The native workspace registration
-in `hooks/subagent-gate.json.template` is **inactive** until a fresh role-policy
-live check passes. It invokes one Python dispatcher, `subagent-gate.py`,
-which routes exact worker identities to their existing gates:
+VS Code Copilot task-subagent path (#586). The workspace registration
+`.github/hooks/subagent-gate.json` is **active**. It invokes one Python
+dispatcher, `subagent-gate.py`, which routes the four worker roles to their
+existing `<role>-stop` gates:
 
 | Gate | Agent | What It Does |
 |---|---|---|
@@ -533,23 +533,30 @@ which routes exact worker identities to their existing gates:
 | **Red Gate** | test-writer | Blocks if all tests pass (tests must FAIL) |
 | **Refactor Gate** | refactorer | Blocks if tests fail or new files created |
 | **Artifact Gate** | documenter | Blocks if workflow log or retro is missing |
-| **Citation Gate** | compliance-checker | Blocks a report citing `path:line` it never read |
+
+The compliance checker's **Citation Gate** (blocks a report citing `path:line`
+it never read) runs only through its own registration,
+`.github/hooks/compliance-checker.json`; each role has exactly one native owner.
+The dispatcher returns `{}` for every other subagent, built-ins such as
+`explore` and `general-purpose` included — the host sends matching
+`agentName`/`agentType`, measured in 401 recorded `subagentStop` inputs.
 
 The dispatcher normalizes snake/camel/Pascal identity fields, refuses conflicting
 aliases and malformed input, and persists a per-session/child/stop-phase receipt.
 Duplicate events replay the verdict without rerunning the gate; a duplicate
-block never becomes an empty pass. Failures block the first stop and report an
-explicit unknown verdict on an already-active retry.
-Worker payloads require a boolean `stop_hook_active`; absent phase metadata
-is reported before creating a receipt. Non-worker display names are not
-constrained to AF identifier syntax. Nested and top-level block reasons agree,
-including the complete-result restatement required by replace-on-retry.
+block never becomes an empty pass. It fails closed: invalid identity, a missing
+gate, a gate error or a timeout blocks the first stop, and a second stop with
+`stopHookActive` true escalates with an explicit unknown verdict instead of
+looping. Worker payloads require a boolean `stop_hook_active`; absent phase
+metadata is reported before creating a receipt. Nested and top-level block
+reasons agree, including the complete-result restatement required by
+replace-on-retry.
 
-Keep agent frontmatter for directly selected agents. Resolve the template's
-Python executable against the project interpreter before activation. Simultaneous
-CLI/global execution and role-scoped `PreToolUse` delivery to subagents remain
-unmeasured; do not enable both stop paths without a duplication/isolation check.
-Copilot transcript readers and telemetry are a separate follow-up (#587).
+Worker frontmatter `SubagentStop` hooks are retained for the Local path; in the
+measured VS Code Agent Host they did not run for task subagents. Removing them
+is a separate Local-removal package. Copilot CLI execution and role-scoped
+`PreToolUse` delivery to subagents remain unmeasured. Copilot transcript
+readers and telemetry are a separate follow-up (#587).
 
 Configure global hooks via `.github/hooks/*.json`.
 See `hooks/README.md` for detailed format and templates.

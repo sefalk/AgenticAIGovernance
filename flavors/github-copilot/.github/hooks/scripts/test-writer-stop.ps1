@@ -8,8 +8,8 @@
 #
 # Also checks provenance markers on newly created test files (H5).
 #
-# Frontmatter is retained for the selected-agent path. The native workspace
-# dispatcher template is inactive until live role-policy acceptance (#586).
+# Frontmatter is retained for the Local path. In Copilot the active workspace
+# / dispatcher hooks/subagent-gate.json routes this gate (#586).
 
 $ErrorActionPreference = 'SilentlyContinue'
 

@@ -11,8 +11,8 @@
 # Gate 4: Each new type:ignore / pyright:ignore / noqa is its own commit.
 # Gate 5: ruff linting on changed files under SRC_DIR/ AND tests/.
 #
-# Frontmatter is retained for the selected-agent path. The native workspace
-# dispatcher template is inactive until live role-policy acceptance (#586).
+# Frontmatter is retained for the Local path. In Copilot the active workspace
+# / dispatcher hooks/subagent-gate.json routes this gate (#586).
 
 set -uo pipefail
 

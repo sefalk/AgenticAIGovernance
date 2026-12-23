@@ -10,8 +10,8 @@
 # ignore commits, and ruff linting (SRC_DIR/ AND tests/). Linting is mirrored
 # here from refactorer-stop because the Refactor step is optional.
 #
-# Frontmatter is retained for the selected-agent path. The native workspace
-# dispatcher template is inactive until live role-policy acceptance (#586).
+# Frontmatter is retained for the Local path. In Copilot the active workspace
+# / dispatcher hooks/subagent-gate.json routes this gate (#586).
 
 $ErrorActionPreference = 'SilentlyContinue'
 
