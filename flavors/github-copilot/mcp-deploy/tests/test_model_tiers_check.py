@@ -9,10 +9,11 @@ tier lists against the newest copy, and every deploy path reports the result.
 """
 
 # copilot:generated | coordinator | 2026-10-20
-# copilot:modified | test-writer | 2026-12-23 | #617 catalogue fixtures carry `id`; display-name hint, missing-id edge case
+# copilot:modified | implementer | 2026-12-23 | #617 id fixtures, display-name hints; in-process coverage tests
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import shutil
@@ -91,9 +92,7 @@ def test_all_id_tier_list_gives_no_hint(envs, tmp_path):
 
 def test_data_wrapped_catalogue_still_reads(envs, tmp_path):
     source, target, _ = envs
-    catalogue = _catalogue(
-        tmp_path / "wrapped.json", "known-big", "known-mid", "known-small", "gone-model", wrap=True
-    )
+    catalogue = _catalogue(tmp_path / "wrapped.json", "known-big", "known-mid", "known-small", "gone-model", wrap=True)
     res = _run("--source-env", str(source), "--target-env", str(target), "--models-json", str(catalogue))
     assert res.returncode == 0, res.stdout + res.stderr
 
@@ -202,6 +201,164 @@ def test_mcp_apply_reports_the_check(tmp_path, monkeypatch, minimal_source):
     check = result["model_check"]
     assert check["exit"] == 1
     assert any("WARN" in line for line in check["lines"])
+
+
+# -- In-process: the same checks, measurable by coverage ---------------------
+
+
+@pytest.fixture(scope="module")
+def mt():
+    """check-model-tiers.py loaded in-process (its name has a hyphen, so by path)."""
+    spec = importlib.util.spec_from_file_location("check_model_tiers_inproc", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _hint_line(lines: list[str]) -> str:
+    return next((ln for ln in lines if "HINT" in ln), "")
+
+
+def test_inproc_id_match_gives_no_warn_and_no_hint(mt, envs):
+    _, _, catalogue = envs
+    ids, names = mt.catalogue_index(catalogue)
+    assert mt._review({"BALANCED": ["known-mid"]}, ids, names) == ([], [])
+
+
+def test_inproc_display_name_with_vendor_suffix_hints_the_runtime_id(mt, envs):
+    source, target, catalogue = envs
+    target.write_text("AF_MODEL_TIER_BALANCED=Known Mid (copilot)\n", encoding="utf-8")
+    code, lines = mt.check(source, target, catalogue)
+    assert (code, "'known-mid'" in _hint_line(lines)) == (0, True), lines
+
+
+def test_inproc_display_name_without_vendor_suffix_hints_the_runtime_id(mt, envs):
+    source, target, catalogue = envs
+    target.write_text("AF_MODEL_TIER_BALANCED=Known Mid\n", encoding="utf-8")
+    code, lines = mt.check(source, target, catalogue)
+    assert (code, "'known-mid'" in _hint_line(lines)) == (0, True), lines
+
+
+def test_inproc_display_name_of_idless_entry_hints_unknown_runtime_id(mt, envs, tmp_path):
+    source, target, _ = envs
+    target.write_text("AF_MODEL_TIER_BALANCED=Idless Model (copilot)\n", encoding="utf-8")
+    idless = {"name": "Idless Model", "capabilities": {"type": "chat"}}
+    catalogue = _catalogue(tmp_path / "idless.json", "known-big", "known-small", extra=(idless,))
+    code, lines = mt.check(source, target, catalogue)
+    assert (code, "runtime ID is unknown" in _hint_line(lines)) == (0, True), lines
+
+
+def test_inproc_unknown_entry_warns_and_exits_1(mt, envs):
+    source, target, catalogue = envs
+    code, lines = mt.check(source, target, catalogue)
+    assert (code, any("WARN" in ln and "'gone-model'" in ln for ln in lines)) == (1, True), lines
+
+
+def test_inproc_non_chat_entry_is_not_indexed(mt, envs):
+    _, _, catalogue = envs
+    ids, names = mt.catalogue_index(catalogue)
+    assert ("embedder-1" in ids, "Embedder" in names) == (False, False)
+
+
+def test_inproc_data_wrapped_catalogue_is_indexed(mt, tmp_path):
+    catalogue = _catalogue(tmp_path / "wrapped.json", "known-big", "known-mid", wrap=True)
+    ids, names = mt.catalogue_index(catalogue)
+    assert (ids, names) == ({"known-big", "known-mid"}, {"Known Big": "known-big", "Known Mid": "known-mid"})
+
+
+def test_inproc_duplicate_name_takes_the_first_entry_with_an_id(mt, tmp_path):
+    chat = {"type": "chat"}
+    twins = ({"name": "Twin", "capabilities": chat}, {"id": "twin-b", "name": "Twin", "capabilities": chat})
+    catalogue = _catalogue(tmp_path / "twins.json", extra=twins)
+    _, names = mt.catalogue_index(catalogue)
+    assert names["Twin"] == "twin-b"
+
+
+def test_inproc_duplicate_name_with_two_ids_keeps_the_first(mt, tmp_path):
+    chat = {"type": "chat"}
+    twins = (
+        {"id": "twin-a", "name": "Twin", "capabilities": chat},
+        {"id": "twin-b", "name": "Twin", "capabilities": chat},
+    )
+    catalogue = _catalogue(tmp_path / "twins.json", extra=twins)
+    _, names = mt.catalogue_index(catalogue)
+    assert names["Twin"] == "twin-a"
+
+
+def test_inproc_no_catalogue_found_exits_2(mt, envs):
+    source, target, _ = envs
+    code, lines = mt.check(source, target, None)
+    assert (code, "not checked" in lines[0]) == (2, True), lines
+
+
+def test_inproc_missing_catalogue_file_exits_2(mt, envs, tmp_path):
+    source, target, _ = envs
+    code, _ = mt.check(source, target, tmp_path / "nope.json")
+    assert code == 2
+
+
+def test_inproc_invalid_json_catalogue_exits_2(mt, envs, tmp_path):
+    source, target, _ = envs
+    broken = tmp_path / "broken.json"
+    broken.write_text("{not json", encoding="utf-8")
+    code, lines = mt.check(source, target, broken)
+    assert (code, "unreadable catalogue" in lines[0]) == (2, True), lines
+
+
+def test_inproc_undecodable_catalogue_exits_2(mt, envs, tmp_path):
+    source, target, _ = envs
+    broken = tmp_path / "binary.json"
+    broken.write_bytes(b"\xff\xfe\x00\x81")
+    code, lines = mt.check(source, target, broken)
+    assert (code, "unreadable catalogue" in lines[0]) == (2, True), lines
+
+
+def test_inproc_target_override_beats_source_default(mt, envs):
+    source, target, _ = envs
+    target.write_text("AF_MODEL_TIER_PREMIUM=\nAF_MODEL_TIER_BALANCED=override-mid\n", encoding="utf-8")
+    assert mt.tier_models(source, target) == {
+        "PREMIUM": ["known-big"],
+        "BALANCED": ["override-mid"],
+        "EFFICIENT": ["known-small"],
+    }
+
+
+def test_inproc_no_env_files_give_empty_tiers(mt):
+    assert mt.tier_models(None, None) == {"PREMIUM": [], "BALANCED": [], "EFFICIENT": []}
+
+
+def test_inproc_catalogue_path_from_environment(mt, envs, monkeypatch):
+    _, _, catalogue = envs
+    monkeypatch.setenv("AF_MODELS_JSON", str(catalogue))
+    assert mt.discover_catalogue() == catalogue
+
+
+def test_inproc_newest_catalogue_discovered_in_vscode_storage(mt, tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    if sys.platform == "win32":
+        user = tmp_path / "Code" / "User"
+    elif sys.platform == "darwin":
+        user = home / "Library" / "Application Support" / "Code" / "User"
+    else:
+        user = home / ".config" / "Code" / "User"
+    session = user / "workspaceStorage" / "ws" / "GitHub.copilot-chat" / "debug-logs" / "s1"
+    session.mkdir(parents=True)
+    found = _catalogue(session / "models.json", "known-big")
+    monkeypatch.delenv("AF_MODELS_JSON", raising=False)
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    assert mt.discover_catalogue() == found
+
+
+def test_inproc_main_prints_the_report_and_returns_the_code(mt, envs, monkeypatch, capsys):
+    source, target, catalogue = envs
+    argv = ["check-model-tiers.py", "--source-env", str(source), "--target-env", str(target)]
+    monkeypatch.setattr(sys, "argv", [*argv, "--models-json", str(catalogue)])
+    code = mt.main()
+    assert (code, "gone-model" in capsys.readouterr().out) == (1, True)
 
 
 def _pwsh() -> str | None:

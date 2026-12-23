@@ -122,6 +122,62 @@ default thresholds from MANIFEST § 5, layers = as determined from file list.
 For Quick Fix where an investigation doc exists, use: tier = Standard minimum,
 thresholds from the investigation doc or MANIFEST § 5 defaults.
 
+Whether to pass a per-call `model` with the invocation: § 3a.
+
+---
+
+## 3a. Per-call model override
+
+Every worker runs on its **role pin**, the `model:` its agent file carries after
+deploy. The complexity tier can lift or lower that pin for one call. You do
+this by passing `model` on the call, never by editing an agent file. The human
+picks the coordinator's (main session) model; the coordinator carries no
+`model:` and is never listed here.
+
+**Role pins** (each tier's reference agent supplies its model ID):
+
+| Tier | Pinned roles | Reference agent |
+|---|---|---|
+| **PREMIUM** | `arbiter`, `code-critic` | `arbiter` |
+| **BALANCED** | `planner`, `implementer`, `test-critic` | `implementer` |
+| **EFFICIENT** | `test-writer`, `refactorer`, `documenter`, `researcher`, `compliance-checker`, `ado-*`, `gh-*` | `documenter` |
+
+**Adjustments** (apply the complexity-tier row, then the retry row):
+
+| When | Roles | Model for the call |
+|---|---|---|
+| Standard (Quick Fix counts as Standard) | all | role pin — pass no `model` |
+| Deep | `planner`, `implementer`, `test-critic`, `test-writer` | +1 tier: BALANCED → PREMIUM, EFFICIENT → BALANCED |
+| Trivial | `code-critic` | down to BALANCED; every other role keeps its pin |
+| Retry after a REJECTED | the retried `implementer` or `test-writer` | +1 tier over the rejected attempt's tier, once per step, never above PREMIUM; later retries in the same step keep that tier |
+| Never adjusted | `arbiter`, `refactorer`, `documenter`, `compliance-checker`, `researcher`, `ado-*`, `gh-*` | role pin — pass no `model` |
+
+PREMIUM is the ceiling. If the resulting tier equals the role's pin, pass no
+`model`.
+
+**Looking up the ID for an adjusted tier:**
+
+1. Take the tier's reference agent from the role-pin table.
+2. Read the `model:` frontmatter of `.github/agents/<reference>.agent.md`.
+3. Take its first entry: the string itself, or the first item of a list.
+   The rest of the list is lost for the override.
+4. Pass that ID as `model` on the call.
+
+Pass only an ID taken from a rendered reference agent. The deploy-time catalogue
+check checks those IDs when a catalogue is available. Never use an ID from
+memory or from `af-env.conf`. If the lookup fails or yields no entry (missing
+file, no `model:` line, an unrendered `__AF_TIER_*__` token), the entry is not a
+runtime ID (it contains a space or parentheses), or the tier is unadjusted, pass
+no `model`. The role pin then applies. What a per-call `model` the host cannot
+resolve falls back to is unmeasured; the Copilot CLI docs say the session model,
+not the role pin.
+
+**Scope.** The per-call `model` parameter is confirmed for Copilot `task` calls
+only. Elsewhere (for example the VS Code / Local subagent tool) pass nothing,
+and the role pin applies. The override does not change the agent's
+`reasoning-effort`: a BALANCED agent lifted to PREMIUM keeps its BALANCED
+effort.
+
 ---
 
 ## 4. Step 1: Plan

@@ -12,8 +12,19 @@ override, else the framework's `AF_MODEL_DEFAULT_*` (#418) -- against the newest
 copy. The catalogue is a snapshot from the last time Copilot Chat loaded it, so
 "unknown" is a finding and "known" is not a guarantee; its age is always shown.
 
+Runtime IDs vs Local display names (#617): a catalogue entry has a runtime ID
+(`id`, e.g. `claude-sonnet-5.5`) and a display name (`name`, e.g.
+`Claude Sonnet 5.5`). Copilot resolves a pin by its runtime ID; VS Code Local
+also accepts the display name, optionally with a vendor suffix
+(`Claude Sonnet 5.5 (copilot)`). A tier entry is matched as-is against the IDs
+first, then -- vendor suffix stripped -- against the display names. A display-name
+match still passes, but prints a `HINT` naming the runtime ID from that same
+catalogue entry: display names resolved under Copilot when #556 measured them,
+but the runtime ID is Copilot's documented format.
+Only chat entries count -- an embeddings model is never a valid tier model.
+
 Exit: 0 all known, 1 unknown model(s), 2 no catalogue (not checked -- never a pass).
-Stdlib only.
+Hints never change the exit code. Stdlib only.
 """
 
 # copilot:generated | coordinator | 2026-10-20
@@ -69,40 +80,90 @@ def discover_catalogue() -> Path | None:
     return module.discover_models_json(None)
 
 
-def catalogue_names(path: Path) -> set[str]:
+def _is_chat(entry: object) -> bool:
+    return isinstance(entry, dict) and (entry.get("capabilities") or {}).get("type") == "chat"
+
+
+def catalogue_index(path: Path) -> tuple[set[str], dict[str, str | None]]:
+    """Read the runtime IDs and display names of the catalogue's chat models.
+
+    Args:
+        path: a Copilot `models.json`, either a bare list or `{"data": [...]}`.
+
+    Returns:
+        The set of runtime IDs (entries without a string `id` are skipped), and
+        a map from display name to the runtime ID of the same entry (`None` when
+        that entry has no `id`). When several chat entries share a display name,
+        the first entry with an `id` wins. Non-chat entries appear in neither.
+
+    Raises:
+        OSError: the file cannot be read.
+        ValueError: the file is not valid JSON.
+    """
     entries = json.loads(path.read_text(encoding="utf-8"))
     if isinstance(entries, dict):
         entries = entries.get("data", [])
-    return {
-        e["name"]
-        for e in entries
-        if isinstance(e, dict)
-        and isinstance(e.get("name"), str)
-        and (e.get("capabilities") or {}).get("type") == "chat"
-    }
+    ids: set[str] = set()
+    names: dict[str, str | None] = {}
+    for entry in filter(_is_chat, entries):
+        model_id = entry.get("id") if isinstance(entry.get("id"), str) else None
+        if model_id:
+            ids.add(model_id)
+        name = entry.get("name")
+        if isinstance(name, str) and names.get(name) is None:
+            names[name] = model_id
+    return ids, names
+
+
+def _hint(model: str, model_id: str | None) -> str:
+    if model_id is None:
+        return f"  HINT    '{model}' is a Local display name; its runtime ID is unknown (catalogue entry has no id)"
+    return f"  HINT    '{model}' is a Local display name; Copilot expects runtime ID '{model_id}'"
+
+
+def _review(tiers: dict[str, list[str]], ids: set[str], names: dict[str, str | None]) -> tuple[list[str], list[str]]:
+    """Split the tier entries into WARN lines (unknown) and HINT lines (display names)."""
+    warns: list[str] = []
+    hints: list[str] = []
+    for tier, models in tiers.items():
+        for model in models:
+            if model in ids:
+                continue
+            name = VENDOR.sub("", model)
+            if name in names:
+                hints.append(_hint(model, names[name]))
+            else:
+                warns.append(f"  WARN    unknown model '{model}' in tier {tier} -- Copilot will ignore it")
+    return warns, hints
 
 
 def check(source_env: Path | None, target_env: Path | None, models_json: Path | None) -> tuple[int, list[str]]:
+    """Compare the effective tier lists with the Copilot catalogue.
+
+    Args:
+        source_env: framework af-env.conf (`AF_MODEL_DEFAULT_*`).
+        target_env: project af-env.conf (`AF_MODEL_TIER_*` overrides).
+        models_json: the catalogue, or None when none was found.
+
+    Returns:
+        The exit code (0 all known, 1 unknown model(s), 2 not checked) and the
+        report lines. Display-name entries add HINT lines but never change the code.
+    """
     if models_json is None or not models_json.is_file():
         return 2, [
             "  NOTE    tier models not checked -- no Copilot models.json found"
             " (enable github.copilot.chat.agentDebugLog.fileLogging.enabled)"
         ]
     try:
-        known = catalogue_names(models_json)
+        ids, names = catalogue_index(models_json)
     except (OSError, ValueError):
         return 2, [f"  NOTE    tier models not checked -- unreadable catalogue {models_json}"]
     age_h = (time.time() - models_json.stat().st_mtime) / 3600
     source = f"catalogue {models_json} ({age_h:.0f} h old)"
-    lines = [
-        f"  WARN    unknown model '{model}' in tier {tier} -- Copilot will ignore it"
-        for tier, models in tier_models(source_env, target_env).items()
-        for model in models
-        if VENDOR.sub("", model) not in known
-    ]
-    if lines:
-        return 1, [*lines, f"          {source}"]
-    return 0, [f"  OK      every tier model is in the {source}"]
+    warns, hints = _review(tier_models(source_env, target_env), ids, names)
+    if warns:
+        return 1, [*warns, *hints, f"          {source}"]
+    return 0, [*hints, f"  OK      every tier model is in the {source}"]
 
 
 def main() -> int:

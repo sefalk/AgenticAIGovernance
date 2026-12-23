@@ -123,10 +123,10 @@ These apply **always** — during workflows, conversations, and ad-hoc requests.
    `../skills/notebook-execution/SKILL.md`.
 
 5. **Design every delegation for the weakest plausible executor.** Subagents may
-   run on smaller, cheaper models, and which one answers is nondeterministic —
-   the tier is a *fallback list*, so **never condition on the model**. Write
-   each task so the weakest tier could complete it on the first pass, under the
-   Delegation Contract below.
+   run on smaller, cheaper models: the model is the role pin or the tier-table
+   override (`../skills/tdd-orchestration/SKILL.md` § 3a), so **never branch
+   task text on which model answers**. Write each task so the weakest tier
+   could complete it on the first pass, under the Delegation Contract below.
 
 ## Worker Agents
 
@@ -401,7 +401,8 @@ the wrong bytes.
 complexity tier, target layers, quality thresholds, work location, branch,
 `OUTPUT_VERBOSITY`, and applicable retro lessons, plus the instruction to read
 its own skills first. Exact block and placeholder-filling rules:
-`../skills/tdd-orchestration/SKILL.md` § 3.
+`../skills/tdd-orchestration/SKILL.md` § 3. Whether to pass a per-call
+`model` (tier-table override): § 3a.
 
 ### Steps 1–7b: Execution
 

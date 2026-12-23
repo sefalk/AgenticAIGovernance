@@ -8,7 +8,7 @@ path reads it from the SOURCE payload, and a project overrides a tier with
 """
 
 # copilot:generated | coordinator | 2026-10-20
-# copilot:modified | test-writer | 2026-12-23 | #617 runtime-ID defaults, no ID literals in deploy paths, § 3a drift test
+# copilot:modified | test-writer | 2026-12-23 | #617 runtime-ID defaults, no ID literals in deploy, § 3a drift
 
 from __future__ import annotations
 
