@@ -4,7 +4,7 @@
 
 **Workflow:** Feature Development
 **Branch:** `agent/586-activate-dispatcher`
-**Status:** APPROVED
+**Status:** COMPLETED
 **AF Version:** 1.28.7
 
 ## Context
@@ -44,7 +44,7 @@ Activate architecture A: the native workspace `subagentStop` dispatcher `.github
 - **Exit criterion:** `test-subagent-gate.ps1` passes all cases (69 + new) in PowerShell and available Bash dialect.
 - **Tests needed:** G9 rewrite; checker no-op case (both payload shapes).
 - **Dependencies:** none
-- **Status:** TODO
+- **Status:** DONE
 
 ### 2. Activate the registration
 
@@ -59,7 +59,7 @@ Activate architecture A: the native workspace `subagentStop` dispatcher `.github
 - **Exit criterion:** `test-subagent-gate.ps1` and `test-hooks.ps1` pass (no new failures vs `origin/dev`).
 - **Tests needed:** R1/R3 retarget; ownership-intersection case.
 - **Dependencies:** 1
-- **Status:** TODO
+- **Status:** DONE
 
 ### 3. Docs and changelog
 
@@ -73,7 +73,7 @@ Activate architecture A: the native workspace `subagentStop` dispatcher `.github
 - **Exit criterion:** `rg -n "inactive|json.template" README.md .github/hooks/README.md changelog.d/586-*.md` returns no dispatcher hit.
 - **Tests needed:** none (docs); changelog check.
 - **Dependencies:** 1, 2
-- **Status:** TODO
+- **Status:** DONE
 
 ## Implementation Sequence
 
@@ -93,14 +93,27 @@ Activate architecture A: the native workspace `subagentStop` dispatcher `.github
 - **Live verification (coordinator, before attestation):** deploy to the trusted probe folder (not a worktree, #614). Controls: (a) worker block → exactly one retry, dispatcher receipt present; (b) checker stop → parent task result contains `compliance-checker:Stop` exactly once, no dispatcher checker receipt; (c) non-worker subagent → no receipt, result unchanged; (d) `test-hooks-integration.ps1` on the session returns pass.
 - **Suggested workflow:** Full TDD
 - **Skills consulted:** `task-decomposition`, `git-workflow`
+- **Results:** `test-subagent-gate.ps1` 75/75; `test-hooks.ps1` 754/754; `check-changelog-headings` exit 0; changelog fragments 35 ok; `ruff format --check` (121 files) and `ruff check` pass; `test-plan-structure.ps1` all green; coverage N/A (PowerShell hook suite, no coverage tool).
+- **Live verification:** 4/4 PASS in the trusted probe (fresh session `7c2e7279`, deployed @ `3745509`, payload SHA-256 equal to the commit): (a) test-writer block → exactly one retry, two dispatcher receipts; (b) `compliance-checker:Stop` exactly once in the parent result, no dispatcher receipt; (c) explore stop → `{}`, no receipt; (d) integration gate `pass`/`complete_lifecycle`, `failure_count` 0, `ask_requests` 0.
 
 ## Plan Approval
 
 **Approved by:** auto-approved (3 subtasks; owner go on #586)
 **Verdict:** APPROVED
 
+## Follow-Up
+
+- Receipt pruning: dispatcher receipts grow unbounded (code-critic A4).
+- Stale `subagent-gate.json.template` remains in consumer repos after upgrade; cleanup beyond the changelog upgrade note (A3).
+- Remove worker frontmatter `SubagentStop` hooks in the Local phase-out; double execution not separately observable live (A2, consistent with #587 finding B).
+- Stop with `agentName` but no `agentType` blocks fail-closed (A1); not observed in 401 real stop inputs — keep monitoring.
+- POSIX tree-kill and OEM codepage of `taskkill` output unverified.
+- Load behaviour with parallel subagents not measured.
+- test-writer provenance block reason cites root-relative `instructions/provenance.instructions.md`; should be `.github/instructions/…` (agent's view failed in the live run).
+
 ## Change Log
 
 | Date | Agent | Change |
 |---|---|---|
 | 2026-12-23 | planner | Initial plan created |
+| 2026-12-23 | documenter | Finalised: status COMPLETED, subtasks 1–3 DONE, results and live verification (4/4 PASS) recorded, Follow-Up added |
