@@ -4,7 +4,7 @@
 
 **Workflow:** Feature Development
 **Branch:** `agent/617-runtime-model-pins`
-**Status:** IMPLEMENTED — live verification (Subtask 6) pending
+**Status:** COMPLETED
 **AF Version:** 2.0.0 (flavor `VERSION`; `.github/.af-version` absent in the framework source)
 
 ### Context
@@ -130,7 +130,7 @@ Deploy renders tier tokens as Local display names; Copilot documents runtime IDs
 - **Exit criterion:** evidence is recorded in the PR.
 - **Tests needed:** none
 - **Dependencies:** 2, 3, 4, 5
-- **Status:** TODO
+- **Status:** DONE — run before the PR, not after it (see Change Log). Probe deployed from `b416ba2`; fresh Copilot CLI session `4618a34b`, `subagent.completed` events: arbiter `claude-opus-5.5`, implementer `claude-sonnet-5.5`, documenter `claude-haiku-5.5`, each `agent_definition_default` (14:44:29Z, 14:44:59Z, 14:45:26Z); Deep-tier planner `claude-opus-5.5` with `explicitModelOverride` set and `explicit_override` (14:45:58Z), derived by the probe coordinator from § 3a (BALANCED +1 → PREMIUM → first entry of `arbiter`). Rendered `reasoning-effort` in the probe: arbiter high, implementer medium, documenter low, planner medium; the `af-env.conf` diff against `dev` changes only the three `AF_MODEL_DEFAULT_*` lines.
 
 ### Implementation Sequence
 
@@ -150,7 +150,9 @@ Deploy renders tier tokens as Local display names; Copilot documents runtime IDs
 - **Suggested workflow:** Full TDD
 - **Skills consulted:** task-decomposition, git-workflow
 
-**Measured results** (coordinator and critics, 2026-12-23; live probe, Subtask 6, not yet run):
+**Measured results** (coordinator and critics, 2026-12-23):
+
+- Live probe (Subtask 6): all three criteria met; evidence under Subtask 6.
 
 - `check-model-tiers.py`: line 95.8 % (91/95), branch 94.4 % (34/36); complexity ≤ 10 per function (inferred by code-critic).
 - Full `run-deploy-suite.py`: 383 passed, 15 allowed skips, OK. An earlier run had one failure caused by a coordinator edit during the run; clean re-runs gave 365, then 383.
@@ -175,6 +177,7 @@ Deploy renders tier tokens as Local display names; Copilot documents runtime IDs
 | 2026-12-23 | coordinator | Fixtures `X (copilot)` in `test_deploy_core.py` and `test_eol_parity.py` intentionally left unchanged: those render paths are format-neutral (test-critic advisory 7) |
 | 2026-12-23 | coordinator | Retry row in § 3a read cumulatively: "+1 over the rejected attempt's tier"; code-critic confirmed this is consistent with tier rule A |
 | 2026-12-23 | coordinator | Doc corrections from the coordinator's own brief: the changelog no longer says display names went unresolved (#617 says they resolve under Copilot today; the canary measured only runtime IDs); Local sentences say Local documents display names and runtime-ID resolution there is unmeasured; `check-model-tiers.py` docstring aligned |
+| 2026-12-23 | coordinator | Subtask 6 run before the PR instead of after it: an `agent/*` PR auto-merges on green CI and no attestation gate covers this change, so the live evidence had to exist first. All criteria met; status COMPLETED |
 
 ### Follow-Up
 
