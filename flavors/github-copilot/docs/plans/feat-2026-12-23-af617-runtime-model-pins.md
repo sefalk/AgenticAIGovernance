@@ -4,7 +4,7 @@
 
 **Workflow:** Feature Development
 **Branch:** `agent/617-runtime-model-pins`
-**Status:** DRAFT
+**Status:** APPROVED
 **AF Version:** 2.0.0 (flavor `VERSION`; `.github/.af-version` absent in the framework source)
 
 ### Context
@@ -15,7 +15,7 @@ Deploy renders tier tokens as Local display names; Copilot documents runtime IDs
 
 **Design answers**
 
-- **A. Tier table (OWNER DECISION).** Standard = role pin, pass no `model`. Deep = +1 tier (BALANCED→PREMIUM, EFFICIENT→BALANCED) for planner, implementer, test-critic, test-writer. Trivial = code-critic at BALANCED (all other roles keep their pin). Retry: after a REJECTED, the retried implementer/test-writer gets +1 tier, once, never above PREMIUM. Never adjusted: arbiter, refactorer, documenter, compliance-checker, researcher, ado-*/gh-* workers. PREMIUM is the ceiling. Quick Fix counts as Standard. Rationale: spend goes where a weak first pass costs a retry loop (Deep planning/implementation, rejected retries), and is saved where the gate is thin (Trivial). Refactorer is kept off the list because it runs with tests already green.
+- **A. Tier table (owner-approved 2026-12-23, as proposed).** Standard = role pin, pass no `model`. Deep = +1 tier (BALANCED→PREMIUM, EFFICIENT→BALANCED) for planner, implementer, test-critic, test-writer. Trivial = code-critic at BALANCED (all other roles keep their pin). Retry: after a REJECTED, the retried implementer/test-writer gets +1 tier, once, never above PREMIUM. Never adjusted: arbiter, refactorer, documenter, compliance-checker, researcher, ado-*/gh-* workers. PREMIUM is the ceiling. Quick Fix counts as Standard. Rationale: spend goes where a weak first pass costs a retry loop (Deep planning/implementation, rejected retries), and is saved where the gate is thin (Trivial). Refactorer is kept off the list because it runs with tests already green.
 - **B. Mapping source: Option B.** The coordinator reads the rendered `model:` of a deployed reference agent per tier (PREMIUM `arbiter`, BALANCED `implementer`, EFFICIENT `documenter`) from `.github/agents/`. Evidence: tokens are rendered in `agents/` only (deploy.ps1:194 and deploy.sh:396 scan `agents` alone), so a token in a skill needs new rendering code in two paths plus parity tests, and the MCP path would behave differently (it scans every file). Option C is rejected: deploy reads payload defaults, so a project `af-env.conf` can be stale or lack the lines.
 - **C. Display-name overrides.** Keep accepting them; never rewrite project-owned config. The check emits a non-fatal hint naming the catalogue ID. Deploy output is where the hint surfaces, since every deploy path already prints the check.
 - **D. Rule 5.** Keep "design for the weakest executor" and "never branch task text on which model answers"; replace "the tier is a fallback list" with "the model is the role pin or the tier-table override (tdd-orchestration § 3a)".
@@ -92,7 +92,7 @@ Deploy renders tier tokens as Local display names; Copilot documents runtime IDs
 
 #### 4. Coordinator override rule and tier table
 
-- **Action:** Add `§ 3a Per-call model override` to tdd-orchestration: role/tier table, adjustment rule (answer A, flagged OWNER DECISION until approved), reference-agent lookup (B), first-entry rule (E), "pass only an ID taken from a rendered reference agent; if the lookup fails or yields no entry, or the tier is unadjusted, pass no `model` so the role pin applies" (per-call fallback for an unknown ID is unmeasured), note that the override reaches only Copilot-CLI-style `task` calls, and a pointer in § 3. Edit Cardinal Rule 5 (D) and one line in Subagent Context Injection pointing at § 3a.
+- **Action:** Add `§ 3a Per-call model override` to tdd-orchestration: role/tier table, adjustment rule (answer A, owner-approved), reference-agent lookup (B), first-entry rule (E), "pass only an ID taken from a rendered reference agent; if the lookup fails or yields no entry, or the tier is unadjusted, pass no `model` so the role pin applies" (per-call fallback for an unknown ID is unmeasured), note that the override reaches only Copilot-CLI-style `task` calls, and a pointer in § 3. Edit Cardinal Rule 5 (D) and one line in Subagent Context Injection pointing at § 3a.
 - **Files:** `.github/skills/tdd-orchestration/SKILL.md`, `.github/agents/coordinator.agent.md`
 - **Layer:** Orchestrator
 - **Acceptance criteria:**
@@ -152,7 +152,7 @@ Deploy renders tier tokens as Local display names; Copilot documents runtime IDs
 
 ### Plan Approval
 
-**Approved by:** pending — human (tier rule A is an OWNER DECISION)
+**Approved by:** human (owner), 2026-12-23 — plan and tier rule A approved as proposed
 
 ### Change Log
 
@@ -160,3 +160,4 @@ Deploy renders tier tokens as Local display names; Copilot documents runtime IDs
 |---|---|---|
 | 2026-12-23 | planner | Initial plan created |
 | 2026-12-23 | planner | Revise plan: separate measured from unmeasured per-call model fallback (answer E, subtask 4, new MEDIUM risk); replace subtask 2 "byte-identical" criterion with named test assertions |
+| 2026-12-23 | coordinator | Owner approved plan and tier rule A as proposed; status APPROVED |
