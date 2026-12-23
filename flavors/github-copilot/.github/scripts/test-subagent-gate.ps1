@@ -34,9 +34,10 @@ if ($bashExe) { $env:PATH = (Split-Path $bashExe) + [IO.Path]::PathSeparator + $
 $utf8 = New-Object Text.UTF8Encoding $false
 
 function Invoke-Gate {
-    param([string]$Dir, [string]$Payload, [string]$Dialect)
+    param([string]$Dir, [string]$Payload, [string]$Dialect, [string]$ReceiptDir = '')
     $shell = if ($Dialect -eq 'sh') { 'bash' } else { 'powershell' }
-    $arguments = '"' + (Join-Path $Dir 'subagent-gate.py') + '" --shell ' + $shell + ' --receipt-dir "' + (Join-Path $work 'receipts') + '"'
+    if (-not $ReceiptDir) { $ReceiptDir = Join-Path $work 'receipts' }
+    $arguments = '"' + (Join-Path $Dir 'subagent-gate.py') + '" --shell ' + $shell + ' --receipt-dir "' + $ReceiptDir + '"'
     $psi = New-Object Diagnostics.ProcessStartInfo $python, $arguments
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
@@ -91,6 +92,12 @@ try {
         }
         'refactorer'         = @{ Ps = "Write-Output 'not json'; exit 3"; Sh = "echo 'not json'; exit 3" }
         'documenter'         = @{ Ps = "Write-Output ([Console]::In.ReadToEnd())"; Sh = 'cat' }
+        # The checker is owned by compliance-checker.json; this stub records any
+        # dispatcher call and would block, so a routed checker stop is visible.
+        'compliance-checker' = @{
+            Ps = "Add-Content -LiteralPath (Join-Path `$PSScriptRoot 'checker-calls.txt') -Value 'called'; Write-Output '{`"decision`":`"block`",`"reason`":`"checker stub ran`"}'"
+            Sh = 'echo called >> "$(dirname "$0")/checker-calls.txt"; echo ''{"decision":"block","reason":"checker stub ran"}'''
+        }
     }
     foreach ($role in $stubs.Keys) {
         [IO.File]::WriteAllText((Join-Path $work "$role-stop.ps1"), $stubs[$role].Ps, $utf8)
@@ -134,9 +141,36 @@ try {
         Add-Result "G8_${d}_a_crashed_gate_is_reported_as_unknown_not_passed" `
             ((Get-Prop $r.Json 'decision') -eq 'block' -and (Get-Prop $r.Json 'reason') -match 'refactorer gate failed') "out=$($r.Out)"
 
-        $r = Invoke-Gate $work (New-StopPayload 'compliance-checker' 'compliance-checker') $d
+        $missingGatePath = Join-Path $work "documenter-stop.$(if ($d -eq 'sh') { 'sh' } else { 'ps1' })"
+        $parkedGatePath = "$missingGatePath.parked"
+        try {
+            Move-Item -LiteralPath $missingGatePath -Destination $parkedGatePath
+            $r = Invoke-Gate $work (New-StopPayload 'documenter' 'documenter') $d
+        } finally {
+            if (Test-Path -LiteralPath $parkedGatePath) { Move-Item -LiteralPath $parkedGatePath -Destination $missingGatePath }
+        }
         Add-Result "G9_${d}_a_missing_role_gate_is_reported" `
-            ((Get-Prop $r.Json 'decision') -eq 'block' -and (Get-Prop $r.Json 'reason') -match 'compliance-checker-stop.*missing') "out=$($r.Out)"
+            ((Get-Prop $r.Json 'decision') -eq 'block' -and (Get-Prop $r.Json 'reason') -match 'documenter-stop.*missing') "out=$($r.Out)"
+
+        # Single ownership: compliance-checker.json runs the checker gate, so a
+        # checker stop is no AF worker for the dispatcher in either payload shape.
+        foreach ($style in @('camel', 'pascal')) {
+            $childId = [guid]::NewGuid().ToString()
+            $checkerPayload = if ($style -eq 'camel') {
+                '{"sessionId":"s586","agentId":"' + $childId + '","parentAgentId":"p586","agentName":"compliance-checker","agentType":"compliance-checker","response":"done","stopHookActive":false}'
+            } else {
+                New-StopPayload 'compliance-checker' 'compliance-checker'
+            }
+            $checkerReceipts = Join-Path $work "receipts-checker-$d-$style"
+            $checkerCalls = Join-Path $work 'checker-calls.txt'
+            Remove-Item -LiteralPath $checkerCalls -ErrorAction SilentlyContinue
+            $r = Invoke-Gate $work $checkerPayload $d $checkerReceipts
+            $stubInvoked = Test-Path -LiteralPath $checkerCalls
+            $receiptFiles = if (Test-Path -LiteralPath $checkerReceipts) { @(Get-ChildItem -LiteralPath $checkerReceipts -Recurse -File -Force) } else { @() }
+            Add-Result "G31_${d}_${style}_compliance_checker_stop_is_left_to_its_own_registration" `
+                ($r.Out -eq '{}' -and -not $stubInvoked -and $receiptFiles.Count -eq 0) `
+                "out=$($r.Out) stubInvoked=$stubInvoked receipts=$($receiptFiles.Count)"
+        }
 
         $payload = New-StopPayload 'documenter' 'documenter'
         $r = Invoke-Gate $work $payload $d
@@ -425,17 +459,27 @@ with open(os.environ["AF586_DESCENDANT_MARKER_PATH"], "w", encoding="utf-8") as 
     }
 
     $hooks = Get-Content (Join-Path $ghDir 'hooks/agent-hooks.json') -Raw | ConvertFrom-Json
-    $template = Get-Content (Join-Path $ghDir 'hooks/subagent-gate.json.template') -Raw | ConvertFrom-Json
-    $dispatcherHook = $template.hooks.subagentStop[0]
-    $hasExecField = $null -ne $dispatcherHook.PSObject.Properties['exec']
-    $hasArgsField = $null -ne $dispatcherHook.PSObject.Properties['args']
-    Add-Result 'R1_dispatcher_template_uses_measured_command_fields_and_stays_inactive' `
-        (($hooks | ConvertTo-Json -Depth 10) -notmatch 'subagent-gate' -and
+    $activePath = Join-Path $ghDir 'hooks/subagent-gate.json'
+    $templatePath = Join-Path $ghDir 'hooks/subagent-gate.json.template'
+    $registration = if (Test-Path -LiteralPath $activePath) { Get-Content -LiteralPath $activePath -Raw | ConvertFrom-Json } else { $null }
+    $stopEntries = @()
+    if ($null -ne $registration -and $null -ne $registration.PSObject.Properties['hooks'] -and
+        $null -ne $registration.hooks.PSObject.Properties['subagentStop']) {
+        $stopEntries = @($registration.hooks.subagentStop)
+    }
+    $dispatcherHook = if ($stopEntries.Count -gt 0) { $stopEntries[0] } else { $null }
+    $hasExecField = $null -ne $dispatcherHook -and $null -ne $dispatcherHook.PSObject.Properties['exec']
+    $hasArgsField = $null -ne $dispatcherHook -and $null -ne $dispatcherHook.PSObject.Properties['args']
+    Add-Result 'R1_dispatcher_registration_is_active_and_uses_measured_command_fields' `
+        ($null -ne $registration -and -not (Test-Path -LiteralPath $templatePath) -and
+            (Get-Prop $registration 'version') -eq 1 -and $stopEntries.Count -eq 1 -and
+            ($hooks | ConvertTo-Json -Depth 10) -notmatch 'subagent-gate' -and
             (Get-Prop $dispatcherHook 'type') -eq 'command' -and
             (Get-Prop $dispatcherHook 'bash') -eq 'python .github/hooks/scripts/subagent-gate.py' -and
             (Get-Prop $dispatcherHook 'powershell') -eq 'python .github\hooks\scripts\subagent-gate.py' -and
+            [int](Get-Prop $dispatcherHook 'timeoutSec') -eq 300 -and
             -not $hasExecField -and -not $hasArgsField) `
-        'registration stays inactive; template uses the observed Agent Host command schema'
+        "active=$(Test-Path -LiteralPath $activePath) template=$(Test-Path -LiteralPath $templatePath) entries=$($stopEntries.Count) hook=$($dispatcherHook | ConvertTo-Json -Compress)"
     $dispatcherText = Get-Content (Join-Path $hookScripts 'subagent-gate.py') -Raw
     $innerTimeoutMatch = [regex]::Match($dispatcherText, '(?m)^GATE_TIMEOUT_SECONDS\s*=\s*(\d+)\s*$')
     $innerTimeout = if ($innerTimeoutMatch.Success) { [int]$innerTimeoutMatch.Groups[1].Value } else { 0 }
@@ -455,6 +499,46 @@ with open(os.environ["AF586_DESCENDANT_MARKER_PATH"], "w", encoding="utf-8") as 
             if ($front -notmatch '(?m)^\s+SubagentStop:') { $role }
         })
     Add-Result 'R2_worker_frontmatter_is_retained_for_the_hybrid_path' ($scoped.Count -eq 0) "missing: $($scoped -join ', ')"
+
+    # Single ownership: no role the dispatcher routes may also be routed by
+    # another native registration, and the checker has exactly one owner.
+    $rolesProbe = "import importlib.util, json, sys; sys.path.insert(0, sys.argv[1]); " +
+        "spec = importlib.util.spec_from_file_location('subagent_gate', sys.argv[2]); " +
+        "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); print(json.dumps(sorted(m.ROLES)))"
+    $rolesJson = & $python -c $rolesProbe $hookScripts (Join-Path $hookScripts 'subagent-gate.py')
+    $dispatcherRoles = @(($rolesJson | ConvertFrom-Json) | ForEach-Object { $_ })
+    $owners = @{}
+    foreach ($role in $dispatcherRoles) { $owners[$role] = @('subagent-gate.json') }
+    foreach ($file in Get-ChildItem -LiteralPath (Join-Path $ghDir 'hooks') -Filter '*.json' -File) {
+        if ($file.Name -eq 'subagent-gate.json') { continue }
+        $config = Get-Content -LiteralPath $file.FullName -Raw | ConvertFrom-Json
+        if ($null -eq $config.PSObject.Properties['hooks']) { continue }
+        $routed = @{}
+        foreach ($hookEvent in $config.hooks.PSObject.Properties) {
+            if ($hookEvent.Name -ne 'subagentStop' -and $hookEvent.Name -ne 'SubagentStop') { continue }
+            foreach ($entry in @($hookEvent.Value)) {
+                $entryJson = $entry | ConvertTo-Json -Depth 10 -Compress
+                # A second registration of the dispatcher owns every role it routes.
+                if ($entryJson -match 'subagent-gate\.py') { foreach ($dr in $dispatcherRoles) { $routed[$dr] = $true } }
+                $matcher = Get-Prop $entry 'matcher'
+                if ($matcher -is [string]) { foreach ($m in $matcher -split '\|') { if ($m.Trim()) { $routed[$m.Trim()] = $true } } }
+                foreach ($m in [regex]::Matches($entryJson, '([A-Za-z][A-Za-z0-9-]*)-stop\.(?:ps1|sh)\b')) {
+                    $routed[$m.Groups[1].Value] = $true
+                }
+            }
+        }
+        foreach ($role in $routed.Keys) { $owners[$role] = @($owners[$role]) + @($file.Name) | Where-Object { $_ } }
+    }
+    $shared = @($dispatcherRoles | Where-Object { @($owners[$_]).Count -gt 1 })
+    $checkerOwners = @($owners['compliance-checker'])
+    Add-Result 'R4_every_worker_role_has_exactly_one_native_owner' `
+        ($dispatcherRoles.Count -gt 0 -and $shared.Count -eq 0 -and
+         $checkerOwners.Count -eq 1 -and $checkerOwners[0] -eq 'compliance-checker.json') `
+        "roles=$($dispatcherRoles -join ',') shared=$($shared -join ',') checkerOwners=$($checkerOwners -join ',')"
+
+    $manifestLines = @(Get-Content -LiteralPath (Join-Path $ghDir '.af-manifest') |
+            Where-Object { ($_ -replace '\s*\[[^\]]*\]\s*$', '').Trim() -eq 'hooks/subagent-gate.json' })
+    Add-Result 'R5_manifest_ships_the_active_registration_once' ($manifestLines.Count -eq 1) "entries=$($manifestLines.Count)"
 } finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
