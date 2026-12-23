@@ -159,7 +159,7 @@ def _claim(receipts: Path, key: str, role: str) -> dict[str, Any] | None:
 def _system_taskkill() -> str:
     # Never resolved through PATH or the working directory: a planted
     # taskkill in the workspace must not decide whether a gate was stopped.
-    system_root = os.environ.get("SystemRoot") or os.environ.get("windir")
+    system_root = os.environ.get("SYSTEMROOT") or os.environ.get("WINDIR")
     if system_root:
         candidate = Path(system_root) / "System32" / "taskkill.exe"
         if candidate.is_file():
