@@ -4,7 +4,7 @@
 
 **Workflow:** Feature Development
 **Branch:** `agent/617-runtime-model-pins`
-**Status:** APPROVED
+**Status:** IMPLEMENTED — live verification (Subtask 6) pending
 **AF Version:** 2.0.0 (flavor `VERSION`; `.github/.af-version` absent in the framework source)
 
 ### Context
@@ -59,7 +59,7 @@ Deploy renders tier tokens as Local display names; Copilot documents runtime IDs
 - **Exit criterion:** new/changed tests fail for the right reason; effort and EOL tests are already green.
 - **Tests needed:** this subtask is the tests.
 - **Dependencies:** none
-- **Status:** TODO
+- **Status:** DONE
 
 #### 2. Defaults to runtime IDs
 
@@ -74,7 +74,7 @@ Deploy renders tier tokens as Local display names; Copilot documents runtime IDs
 - **Exit criterion:** the tier-default and parity suites are green.
 - **Tests needed:** covered by subtask 1.
 - **Dependencies:** 1
-- **Status:** TODO
+- **Status:** DONE
 
 #### 3. Catalogue check accepts runtime IDs
 
@@ -88,7 +88,7 @@ Deploy renders tier tokens as Local display names; Copilot documents runtime IDs
 - **Exit criterion:** `test_model_tiers_check.py` green including the ps1 and MCP report cases.
 - **Tests needed:** covered by subtask 1; add a catalogue entry lacking `id` as an edge case.
 - **Dependencies:** 1
-- **Status:** TODO
+- **Status:** DONE
 
 #### 4. Coordinator override rule and tier table
 
@@ -102,7 +102,7 @@ Deploy renders tier tokens as Local display names; Copilot documents runtime IDs
 - **Exit criterion:** drift test and context-budget check green.
 - **Tests needed:** drift test from subtask 1.
 - **Dependencies:** 1
-- **Status:** TODO
+- **Status:** DONE
 
 #### 5. Docs and changelog
 
@@ -116,7 +116,7 @@ Deploy renders tier tokens as Local display names; Copilot documents runtime IDs
 - **Exit criterion:** grep finds no stale format claim; the changelog fragment is committed.
 - **Tests needed:** none (docs); the drift and grep checks above.
 - **Dependencies:** 2, 3, 4
-- **Status:** TODO
+- **Status:** DONE
 
 #### 6. Live probe verification (coordinator-owned)
 
@@ -150,6 +150,16 @@ Deploy renders tier tokens as Local display names; Copilot documents runtime IDs
 - **Suggested workflow:** Full TDD
 - **Skills consulted:** task-decomposition, git-workflow
 
+**Measured results** (coordinator and critics, 2026-12-23; live probe, Subtask 6, not yet run):
+
+- `check-model-tiers.py`: line 95.8 % (91/95), branch 94.4 % (34/36); complexity ≤ 10 per function (inferred by code-critic).
+- Full `run-deploy-suite.py`: 383 passed, 15 allowed skips, OK. An earlier run had one failure caused by a coordinator edit during the run; clean re-runs gave 365, then 383.
+- Focused suite after the implementer batch: 69 passed, 1 skipped.
+- Context budget: PASS (tdd-orchestration 6,674 / 7,150 per-skill; conditional 3,810 / 3,850).
+- `ruff check` and `ruff format --check` clean (CI pin 0.16.2).
+- CI script tests: changelog-fragments 25/25; always-on-restatement OK; skill-index-layout OK; env-change-gate 9/9.
+- Commits: a4c78a3 (plan), 6c21167 (plan revision), 9a9a090 (owner approval), e0c3e30 (tests), ae025df (implementation), 4ac60bd (docs).
+
 ### Plan Approval
 
 **Approved by:** human (owner), 2026-12-23 — plan and tier rule A approved as proposed
@@ -161,3 +171,19 @@ Deploy renders tier tokens as Local display names; Copilot documents runtime IDs
 | 2026-12-23 | planner | Initial plan created |
 | 2026-12-23 | planner | Revise plan: separate measured from unmeasured per-call model fallback (answer E, subtask 4, new MEDIUM risk); replace subtask 2 "byte-identical" criterion with named test assertions |
 | 2026-12-23 | coordinator | Owner approved plan and tier rule A as proposed; status APPROVED |
+| 2026-12-23 | coordinator | Subtask 5 scope extended to the `.github/MANIFEST.md` § 9 example and the `.github/instructions/copilot-authoring.instructions.md` checklist line, which still made stale `(copilot)` format claims |
+| 2026-12-23 | coordinator | Fixtures `X (copilot)` in `test_deploy_core.py` and `test_eol_parity.py` intentionally left unchanged: those render paths are format-neutral (test-critic advisory 7) |
+| 2026-12-23 | coordinator | Retry row in § 3a read cumulatively: "+1 over the rejected attempt's tier"; code-critic confirmed this is consistent with tier rule A |
+| 2026-12-23 | coordinator | Doc corrections from the coordinator's own brief: the changelog no longer says display names went unresolved (#617 says they resolve under Copilot today; the canary measured only runtime IDs); Local sentences say Local documents display names and runtime-ID resolution there is unmeasured; `check-model-tiers.py` docstring aligned |
+
+### Follow-Up
+
+Unresolved findings from the critic reviews, carried for the PR or a later issue:
+
+- Catalogue `WITHDRAWN` pattern does not match `claude-3.5-sonnet` (test-critic advisory).
+- Code fences in tdd-orchestration § 3a (test-critic advisory).
+- No test for the HINT line in the MCP `apply()` `model_check["lines"]` (test-critic advisory).
+- Malformed catalogue shapes (`{"data": null}`, non-dict `capabilities`) raise uncaught TypeError or AttributeError in-process (code-critic #6).
+- `"id": ""` is stored as a display name's runtime ID (code-critic round 2 #1).
+- MANIFEST § 9 and copilot-authoring strategy tables contradict the actual tier mapping; README, `af-env.conf` and copilot-authoring tier lists omit `gh-*` workers (code-critic #7).
+- Local resolution of runtime IDs is unmeasured. Record as a known risk in the PR (code-critic #8).
