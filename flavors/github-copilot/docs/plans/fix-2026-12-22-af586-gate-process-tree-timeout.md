@@ -19,7 +19,7 @@ The #586 dispatcher uses `subprocess.run(capture_output=True, timeout=...)` on W
 
 ## Scope Assessment
 
-- **Files affected:** 5
+- **Files affected:** 6 (including this plan; the suite-budget change is a one-line ceiling added after review)
 - **Layers touched:** framework hook/orchestration and its regression suite
 - **Complexity tier:** Standard
 - **Estimated size:** small (1 subtask)
@@ -40,16 +40,18 @@ The #586 dispatcher uses `subprocess.run(capture_output=True, timeout=...)` on W
 - Disposable isolated VS Code Agent Host control passed with the candidate dispatcher and 300-second outer timeout: native stop payload was `test-writer`; first hook returned `decision:block` after 60.421s, the host retried once, and the retry returned no decision after 0.797s. The attempt log was `first`, `retry`; the session completed in 96.037s. The delayed descendant PID was no longer running and its marker was absent. `test-hooks-integration.ps1` passed with two complete `subagentStop` pairs (max 61.240s), zero failures/unmatched events, and no approval request.
 - The first isolated run with `exec`/`args` produced no dispatcher trace; changing only the scratch registration to the observed `bash`/`powershell` command fields invoked it. The inactive template now uses that measured schema. All live control files were in session scratch; the existing Probe checkout and permanent registration were untouched.
 - These are local process/load and disposable Agent Host measurements, not a production activation or deployment.
+- After code and test review (both APPROVED): the focused dispatcher regression passed 69/69 in 66.5s and 71.5s (two runs). The added G30 case reproduces the normal-exit pipe drain on `origin/dev` (PowerShell 9.03s, Bash 8.60s) and returns in 0.98s/0.44s with the fix, verdict unchanged. `suite-budgets.json` raises the suite ceiling from 80s to 140s (about twice the measured runtime, per the file's rule) because G28-G30 deliberately wait out descendant delays.
 
 ## Subtasks
 
 ### 1. Bound process-tree termination on timeout
 
 - **Action:** Replace the pipe-draining `subprocess.run` path with bounded process waiting, file-backed standard streams, and explicit process-tree termination on timeout. Retain the original gate verdict on normal completion; if termination cannot be verified, return the existing fail-closed unknown-gate block. Reduce the inner deadline to 60 seconds only after loaded measurements confirm headroom; keep the outer timeout at 300 seconds and registration inactive.
-- **Files:** `.github/hooks/scripts/subagent-gate.py`, `.github/hooks/subagent-gate.json.template`, `.github/scripts/test-subagent-gate.ps1`, `changelog.d/586-workspace-subagent-gate.md`
+- **Files:** `.github/hooks/scripts/subagent-gate.py`, `.github/hooks/subagent-gate.json.template`, `.github/scripts/test-subagent-gate.ps1`, `.github/scripts/suite-budgets.json`, `changelog.d/586-workspace-subagent-gate.md`
 - **Layer:** framework hook/orchestration
 - **Acceptance criteria:**
-  - A focused Windows regression with a one-second test deadline and a descendant holding inherited stdout/stderr returns a blocking verdict within five seconds total; the descendant is no longer running and its delayed marker is absent.
+  - A focused Windows regression with a two-second test deadline and a descendant holding inherited stdout/stderr returns a blocking timeout verdict within six seconds total; the descendant is no longer running and its delayed marker is still absent after the descendant's own delay has elapsed. (Revised from one/five seconds after review: the shorter margin risked flakiness on loaded CI runners.)
+  - A gate that passes and exits normally while a background child keeps the inherited handles open returns its own verdict without waiting for that child.
   - Under the existing five-way load profile, all normal gates pass with p95 and maximum latency at or below 15 seconds. The 64-second delayed gate blocks within 70 seconds, including process-tree termination.
   - A disposable Agent Host parent-control with the 60-second inner and existing 300-second outer deadlines delivers the block, performs exactly one retry, and finishes within 140 seconds; the delayed descendant is absent. This is validation only, not hook activation.
   - The inactive registration template uses the command fields verified in the target Agent Host; production registration remains inactive.
@@ -79,7 +81,9 @@ The #586 dispatcher uses `subprocess.run(capture_output=True, timeout=...)` on W
 
 ### Open Findings
 
-- `test-hooks.ps1 -Verbose` has one failure outside the changed files; it was not reproduced against the baseline. Keep it visible without expanding #586 to unrelated hook behavior.
+- `test-hooks.ps1 -Verbose` has one failure outside the changed files (`test-writer-pretooluse confines a write without starting Python`). It is pre-existing and tracked in #575: the result depends only on the working directory and branch (flavor directory on `agent/*` returns `{}`, repository root returns the TDD-isolation deny, a detached HEAD returns the branch deny), and the hook, `_common.ps1` and `test-hooks.ps1` are unchanged against `origin/dev`.
+- The POSIX process-group termination path (`_kill_posix_process_group`) is not executed by any test: CI runs on Windows only and no WSL is available locally. The Bash-dialect cases exercise the Windows tree kill through Git Bash. Treat POSIX tree termination as unverified until a Linux/macOS run exists.
+- Review advisories, not addressed here: `taskkill` diagnostics are in the OEM code page; background descendants of a gate that exits normally are not terminated (a Windows Job Object would cover them); real gate runtimes must stay below the 60-second inner deadline before activation; `copilot-scoped-probe.json.template` still uses `exec`/`args`.
 - The existing Probe checkout contains extensive untracked deployment files and was not edited; the parent-control ran only in a disposable scratch workspace.
 - The live fail-open result is the reason for this focused, gated implementation; it is not acceptance evidence for a production rollout.
 - The final focused regression passed 67/67. The unrelated hook-suite failure and full-suite shared-venv block remain visible and were not bypassed.
@@ -93,3 +97,4 @@ The #586 dispatcher uses `subprocess.run(capture_output=True, timeout=...)` on W
 | 2026-12-22 | coordinator | Recorded focused and hook-suite results; hook suite has one unrelated failure, full suite remains blocked, and host parent-control is still pending. |
 | 2026-12-22 | coordinator | Completed isolated host parent-control and aligned the inactive registration template to the measured command schema. |
 | 2026-12-22 | coordinator | Passed the final 67-case dispatcher suite, including fail-closed process-tree termination errors; finalized scoped acceptance with broad-suite limitations retained. |
+| 2026-12-22 | coordinator | Applied review findings: system `taskkill.exe`, platform checks, wider G28/G29 margins, new G30 normal-exit case, StrictMode-safe template checks, derived host-headroom check, suite budget 140s; classified the hook-suite failure as pre-existing (#575) and recorded the untested POSIX path. |

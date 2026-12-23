@@ -156,10 +156,19 @@ def _claim(receipts: Path, key: str, role: str) -> dict[str, Any] | None:
     return None
 
 
+def _system_taskkill() -> str:
+    # Never resolved through PATH or the working directory: a planted
+    # taskkill in the workspace must not decide whether a gate was stopped.
+    system_root = os.environ.get("SystemRoot") or os.environ.get("windir")
+    if system_root:
+        candidate = Path(system_root) / "System32" / "taskkill.exe"
+        if candidate.is_file():
+            return str(candidate)
+    raise OSError("taskkill.exe was not found under %SystemRoot%\\System32")
+
+
 def _kill_windows_process_tree(proc: subprocess.Popen[bytes]) -> None:
-    taskkill = shutil.which("taskkill")
-    if not taskkill:
-        raise OSError("taskkill utility was not found")
+    taskkill = _system_taskkill()
     try:
         done = subprocess.run(
             [taskkill, "/T", "/F", "/PID", str(proc.pid)],
@@ -175,6 +184,8 @@ def _kill_windows_process_tree(proc: subprocess.Popen[bytes]) -> None:
 
 
 def _kill_posix_process_group(proc: subprocess.Popen[bytes]) -> None:
+    if sys.platform == "win32":
+        raise OSError("process-group termination is not available on Windows")
     try:
         os.killpg(proc.pid, signal.SIGKILL)
     except ProcessLookupError:
@@ -204,7 +215,7 @@ def _wait_for_process_tree(proc: subprocess.Popen[bytes]) -> None:
 def _terminate_process_tree(proc: subprocess.Popen[bytes]) -> None:
     """Terminate a timed-out role gate and report any unverified cleanup."""
     try:
-        if os.name == "nt":
+        if sys.platform == "win32":
             _kill_windows_process_tree(proc)
         else:
             _kill_posix_process_group(proc)
@@ -248,7 +259,7 @@ def _run_gate(payload: dict[str, Any], gate: Path, shell: str) -> dict[str, Any]
             "stdout": stdout_file,
             "stderr": stderr_file,
         }
-        if os.name == "nt":
+        if sys.platform == "win32":
             options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
         else:
             options["start_new_session"] = True

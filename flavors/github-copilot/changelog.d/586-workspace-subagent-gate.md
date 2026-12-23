@@ -11,6 +11,9 @@
 - **Dispatcher timeout safety (#586).** The measured 60-second internal gate
   deadline leaves room for process-tree cleanup and one retry before the
   template's unchanged `timeoutSec: 300`. Timed-out gates are terminated as a
-  process tree; unverified cleanup remains fail-closed. The inactive template
+  process tree with the system `taskkill.exe` on Windows; unverified cleanup
+  remains fail-closed. A gate that finishes normally is no longer held open by
+  a background child that inherited its output handles. The inactive template
   uses the command fields exercised by the disposable VS Code Agent Host
-  control; production registration remains inactive.
+  control; production registration remains inactive. The POSIX
+  process-group termination path is not covered by any test run yet.

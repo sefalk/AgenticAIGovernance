@@ -257,16 +257,11 @@ try {
             ($fastDispatcher -ne $originalDispatcher -and (Get-Prop $r.Json 'decision') -eq 'block' -and
              (Get-Prop $r.Json 'reason') -match 'documenter gate failed.*timed out') "out=$($r.Out)"
 
-        $dispatcherPath = Join-Path $work 'subagent-gate.py'
-        $originalDispatcher = [IO.File]::ReadAllText($dispatcherPath)
-        $fastDispatcher = [regex]::Replace($originalDispatcher, '(?m)^GATE_TIMEOUT_SECONDS = \d+$', 'GATE_TIMEOUT_SECONDS = 1')
-        $timeoutGatePath = Join-Path $work "documenter-stop.$(if ($d -eq 'sh') { 'sh' } else { 'ps1' })"
-        $originalTimeoutGate = [IO.File]::ReadAllText($timeoutGatePath)
+        # The descendant helper inherits the gate's standard streams, records its
+        # PID, outlives every elapsed limit below and only then writes a marker.
         $descendantHelperPath = Join-Path $work "descendant-$d.py"
         $pidPath = Join-Path $work "descendant-$d.pid"
         $markerPath = Join-Path $work "descendant-$d-late.marker"
-        $env:AF586_DESCENDANT_PID_PATH = $pidPath
-        $env:AF586_DESCENDANT_MARKER_PATH = $markerPath
         $helperContents = @'
 import os
 import time
@@ -279,22 +274,30 @@ with open(os.environ["AF586_DESCENDANT_MARKER_PATH"], "w", encoding="utf-8") as 
 '@
         [IO.File]::WriteAllText($descendantHelperPath, $helperContents, $utf8)
         $bashHelperPath = $descendantHelperPath.Replace('\', '/')
-        $timeoutGate = if ($d -eq 'sh') {
-            "python `"$bashHelperPath`""
+        $bashPython = $python.Replace('\', '/')
+        $descendantGate = if ($d -eq 'sh') {
+            "`"$bashPython`" `"$bashHelperPath`""
         } else {
             "& `"$python`" `"$descendantHelperPath`""
         }
+
+        $dispatcherPath = Join-Path $work 'subagent-gate.py'
+        $originalDispatcher = [IO.File]::ReadAllText($dispatcherPath)
+        $treeDispatcher = [regex]::Replace($originalDispatcher, '(?m)^GATE_TIMEOUT_SECONDS = \d+$', 'GATE_TIMEOUT_SECONDS = 2')
+        $timeoutGatePath = Join-Path $work "documenter-stop.$(if ($d -eq 'sh') { 'sh' } else { 'ps1' })"
+        $originalTimeoutGate = [IO.File]::ReadAllText($timeoutGatePath)
+        $env:AF586_DESCENDANT_PID_PATH = $pidPath
+        $env:AF586_DESCENDANT_MARKER_PATH = $markerPath
         $descendantPid = 0
         $descendantAlive = $false
         $markerExists = $false
         $elapsedSeconds = 0.0
         $r = $null
         try {
-            [IO.File]::WriteAllText($dispatcherPath, $fastDispatcher, $utf8)
-            [IO.File]::WriteAllText($timeoutGatePath, $timeoutGate, $utf8)
+            [IO.File]::WriteAllText($dispatcherPath, $treeDispatcher, $utf8)
+            [IO.File]::WriteAllText($timeoutGatePath, $descendantGate, $utf8)
             $clock = [Diagnostics.Stopwatch]::StartNew()
             $r = Invoke-Gate $work (New-StopPayload 'documenter' 'documenter') $d
-            $clock.Stop()
             $elapsedSeconds = $clock.Elapsed.TotalSeconds
             if (Test-Path -LiteralPath $pidPath) {
                 [void][int]::TryParse((Get-Content -LiteralPath $pidPath -Raw).Trim(), [ref]$descendantPid)
@@ -302,15 +305,13 @@ with open(os.environ["AF586_DESCENDANT_MARKER_PATH"], "w", encoding="utf-8") as 
             if ($descendantPid -gt 0) {
                 $descendantAlive = $null -ne (Get-Process -Id $descendantPid -ErrorAction SilentlyContinue)
             }
+            # Only a descendant that survived would write the marker, at ~8 s.
+            $remainingMs = [int](9500 - $clock.Elapsed.TotalMilliseconds)
+            if ($remainingMs -gt 0) { Start-Sleep -Milliseconds $remainingMs }
             $markerExists = Test-Path -LiteralPath $markerPath
         } finally {
-            if ($descendantPid -le 0 -and (Test-Path -LiteralPath $pidPath)) {
-                $pidText = Get-Content -LiteralPath $pidPath -Raw -ErrorAction SilentlyContinue
-                if ($pidText) {
-                    [void][int]::TryParse($pidText.Trim(), [ref]$descendantPid)
-                }
-            }
-            if ($descendantPid -gt 0 -and $descendantPid -ne $PID) {
+            if ($descendantPid -gt 0 -and $descendantPid -ne $PID -and
+                $null -ne (Get-Process -Id $descendantPid -ErrorAction SilentlyContinue)) {
                 Stop-Process -Id $descendantPid -Force -ErrorAction SilentlyContinue
             }
             Remove-Item Env:AF586_DESCENDANT_PID_PATH -ErrorAction SilentlyContinue
@@ -319,15 +320,16 @@ with open(os.environ["AF586_DESCENDANT_MARKER_PATH"], "w", encoding="utf-8") as 
             [IO.File]::WriteAllText($timeoutGatePath, $originalTimeoutGate, $utf8)
         }
         Add-Result "G28_${d}_timeout_terminates_descendant_without_pipe_drain" `
-            ($fastDispatcher -ne $originalDispatcher -and $elapsedSeconds -le 5 -and
+            ($treeDispatcher -ne $originalDispatcher -and $elapsedSeconds -le 6 -and
              (Get-Prop $r.Json 'decision') -eq 'block' -and
-             (Get-Prop $r.Json 'reason') -match 'documenter gate failed.*timed out' -and
+             (Get-Prop $r.Json 'reason') -match 'documenter gate failed.*timed out after 2 seconds' -and
+             (Get-Prop $r.Json 'reason') -notmatch 'could not be verified' -and
              $descendantPid -gt 0 -and -not $descendantAlive -and -not $markerExists) `
             "elapsed=${elapsedSeconds}s descendantPid=$descendantPid alive=$descendantAlive marker=$markerExists out=$($r.Out)"
 
         $dispatcherPath = Join-Path $work 'subagent-gate.py'
         $originalDispatcher = [IO.File]::ReadAllText($dispatcherPath)
-        $fastDispatcher = [regex]::Replace($originalDispatcher, '(?m)^GATE_TIMEOUT_SECONDS = \d+$', 'GATE_TIMEOUT_SECONDS = 1')
+        $fastDispatcher = [regex]::Replace($originalDispatcher, '(?m)^GATE_TIMEOUT_SECONDS = \d+$', 'GATE_TIMEOUT_SECONDS = 2')
         $windowsHost = [System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT
         if ($windowsHost) {
             $killPattern = '(?ms)^def _kill_windows_process_tree\(proc: subprocess\.Popen\[bytes\]\) -> None:\r?\n.*?(?=^def _kill_posix_process_group)'
@@ -339,23 +341,87 @@ with open(os.environ["AF586_DESCENDANT_MARKER_PATH"], "w", encoding="utf-8") as 
         $failureDispatcher = [regex]::Replace($fastDispatcher, $killPattern, $killStub)
         $timeoutGatePath = Join-Path $work "documenter-stop.$(if ($d -eq 'sh') { 'sh' } else { 'ps1' })"
         $originalTimeoutGate = [IO.File]::ReadAllText($timeoutGatePath)
-        $timeoutGate = if ($d -eq 'sh') {
-            'exec python -c "import time; time.sleep(5)"'
-        } else {
-            "Start-Sleep -Seconds 5; Write-Output '{}'"
-        }
+        $env:AF586_DESCENDANT_PID_PATH = $pidPath
+        $env:AF586_DESCENDANT_MARKER_PATH = $markerPath
+        Remove-Item -LiteralPath $pidPath -ErrorAction SilentlyContinue
+        $survivorPid = 0
+        $survivorAlive = $false
+        $elapsedSeconds = 0.0
         $r = $null
         try {
             [IO.File]::WriteAllText($dispatcherPath, $failureDispatcher, $utf8)
-            [IO.File]::WriteAllText($timeoutGatePath, $timeoutGate, $utf8)
+            [IO.File]::WriteAllText($timeoutGatePath, $descendantGate, $utf8)
+            $clock = [Diagnostics.Stopwatch]::StartNew()
             $r = Invoke-Gate $work (New-StopPayload 'documenter' 'documenter') $d
+            $elapsedSeconds = $clock.Elapsed.TotalSeconds
+            if (Test-Path -LiteralPath $pidPath) {
+                [void][int]::TryParse((Get-Content -LiteralPath $pidPath -Raw).Trim(), [ref]$survivorPid)
+            }
+            if ($survivorPid -gt 0) {
+                $survivorAlive = $null -ne (Get-Process -Id $survivorPid -ErrorAction SilentlyContinue)
+            }
         } finally {
+            if ($survivorPid -gt 0 -and $survivorPid -ne $PID -and
+                $null -ne (Get-Process -Id $survivorPid -ErrorAction SilentlyContinue)) {
+                Stop-Process -Id $survivorPid -Force -ErrorAction SilentlyContinue
+            }
+            Remove-Item Env:AF586_DESCENDANT_PID_PATH -ErrorAction SilentlyContinue
+            Remove-Item Env:AF586_DESCENDANT_MARKER_PATH -ErrorAction SilentlyContinue
             [IO.File]::WriteAllText($dispatcherPath, $originalDispatcher, $utf8)
             [IO.File]::WriteAllText($timeoutGatePath, $originalTimeoutGate, $utf8)
         }
+        # The tree kill is stubbed out, so the descendant survives holding the
+        # gate's streams; the verdict must still arrive without waiting for it.
         Add-Result "G29_${d}_failed_tree_termination_blocks_closed" `
-            ($failureDispatcher -ne $fastDispatcher -and (Get-Prop $r.Json 'decision') -eq 'block' -and
-             (Get-Prop $r.Json 'reason') -match 'process-tree termination could not be verified') "out=$($r.Out)"
+            ($failureDispatcher -ne $fastDispatcher -and $elapsedSeconds -le 6 -and
+             (Get-Prop $r.Json 'decision') -eq 'block' -and
+             (Get-Prop $r.Json 'reason') -match 'process-tree termination could not be verified' -and
+             $survivorPid -gt 0 -and $survivorAlive) `
+            "elapsed=${elapsedSeconds}s survivorPid=$survivorPid alive=$survivorAlive out=$($r.Out)"
+
+        # A gate that answers and exits while a background child still holds its
+        # streams: the verdict is returned at once, not when the child exits.
+        $passGatePath = Join-Path $work "test-writer-stop.$(if ($d -eq 'sh') { 'sh' } else { 'ps1' })"
+        $originalPassGate = [IO.File]::ReadAllText($passGatePath)
+        $backgroundGate = if ($d -eq 'sh') {
+            "`"$bashPython`" `"$bashHelperPath`" &`necho '{`"systemMessage`":`"test-writer:Stop -- PASS`"}'`n"
+        } else {
+            "Start-Process -FilePath `"$python`" -ArgumentList '`"$descendantHelperPath`"' -NoNewWindow`nWrite-Output '{`"systemMessage`":`"test-writer:Stop -- PASS`"}'"
+        }
+        $env:AF586_DESCENDANT_PID_PATH = $pidPath
+        $env:AF586_DESCENDANT_MARKER_PATH = $markerPath
+        Remove-Item -LiteralPath $pidPath -ErrorAction SilentlyContinue
+        $backgroundPid = 0
+        $backgroundAlive = $false
+        $elapsedSeconds = 0.0
+        $r = $null
+        try {
+            [IO.File]::WriteAllText($passGatePath, $backgroundGate, $utf8)
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            $r = Invoke-Gate $work (New-StopPayload 'test-writer' 'test-writer') $d
+            $elapsedSeconds = $clock.Elapsed.TotalSeconds
+            while ($backgroundPid -le 0 -and $clock.Elapsed.TotalSeconds -lt 5) {
+                if (Test-Path -LiteralPath $pidPath) {
+                    [void][int]::TryParse("$(Get-Content -LiteralPath $pidPath -Raw -ErrorAction SilentlyContinue)".Trim(), [ref]$backgroundPid)
+                }
+                if ($backgroundPid -le 0) { Start-Sleep -Milliseconds 100 }
+            }
+            if ($backgroundPid -gt 0) {
+                $backgroundAlive = $null -ne (Get-Process -Id $backgroundPid -ErrorAction SilentlyContinue)
+            }
+        } finally {
+            if ($backgroundPid -gt 0 -and $backgroundPid -ne $PID -and
+                $null -ne (Get-Process -Id $backgroundPid -ErrorAction SilentlyContinue)) {
+                Stop-Process -Id $backgroundPid -Force -ErrorAction SilentlyContinue
+            }
+            Remove-Item Env:AF586_DESCENDANT_PID_PATH -ErrorAction SilentlyContinue
+            Remove-Item Env:AF586_DESCENDANT_MARKER_PATH -ErrorAction SilentlyContinue
+            [IO.File]::WriteAllText($passGatePath, $originalPassGate, $utf8)
+        }
+        Add-Result "G30_${d}_a_finished_gate_is_not_held_by_a_background_child" `
+            ($elapsedSeconds -le 5 -and (Get-Prop $r.Json 'systemMessage') -eq 'test-writer:Stop -- PASS' -and
+             @($r.Json.PSObject.Properties).Count -eq 1 -and $backgroundPid -gt 0 -and $backgroundAlive) `
+            "elapsed=${elapsedSeconds}s backgroundPid=$backgroundPid alive=$backgroundAlive out=$($r.Out)"
     }
 
     $hooks = Get-Content (Join-Path $ghDir 'hooks/agent-hooks.json') -Raw | ConvertFrom-Json
@@ -365,17 +431,23 @@ with open(os.environ["AF586_DESCENDANT_MARKER_PATH"], "w", encoding="utf-8") as 
     $hasArgsField = $null -ne $dispatcherHook.PSObject.Properties['args']
     Add-Result 'R1_dispatcher_template_uses_measured_command_fields_and_stays_inactive' `
         (($hooks | ConvertTo-Json -Depth 10) -notmatch 'subagent-gate' -and
-            $dispatcherHook.type -eq 'command' -and
-            $dispatcherHook.bash -eq 'python .github/hooks/scripts/subagent-gate.py' -and
-            $dispatcherHook.powershell -eq 'python .github\hooks\scripts\subagent-gate.py' -and
+            (Get-Prop $dispatcherHook 'type') -eq 'command' -and
+            (Get-Prop $dispatcherHook 'bash') -eq 'python .github/hooks/scripts/subagent-gate.py' -and
+            (Get-Prop $dispatcherHook 'powershell') -eq 'python .github\hooks\scripts\subagent-gate.py' -and
             -not $hasExecField -and -not $hasArgsField) `
         'registration stays inactive; template uses the observed Agent Host command schema'
     $dispatcherText = Get-Content (Join-Path $hookScripts 'subagent-gate.py') -Raw
     $innerTimeoutMatch = [regex]::Match($dispatcherText, '(?m)^GATE_TIMEOUT_SECONDS\s*=\s*(\d+)\s*$')
     $innerTimeout = if ($innerTimeoutMatch.Success) { [int]$innerTimeoutMatch.Groups[1].Value } else { 0 }
-    $hostTimeout = [int]$template.hooks.subagentStop[0].timeoutSec
+    $cleanupMatch = [regex]::Match($dispatcherText, '(?m)^PROCESS_TERMINATION_TIMEOUT_SECONDS\s*=\s*(\d+)\s*$')
+    $cleanupTimeout = if ($cleanupMatch.Success) { [int]$cleanupMatch.Groups[1].Value } else { 0 }
+    $hostTimeout = [int](Get-Prop $dispatcherHook 'timeoutSec')
+    # Worst case: the inner deadline, then taskkill, the tree wait and the
+    # direct-kill wait, each bounded by the cleanup timeout.
+    $worstCase = $innerTimeout + 3 * $cleanupTimeout
     Add-Result 'R3_inner_timeout_is_60_seconds_with_host_headroom' `
-        ($innerTimeout -eq 60 -and $hostTimeout -ge ($innerTimeout + 10)) "inner=${innerTimeout}s host=${hostTimeout}s"
+        ($innerTimeout -eq 60 -and $cleanupTimeout -gt 0 -and $hostTimeout -eq 300 -and $hostTimeout -ge ($worstCase + 30)) `
+        "inner=${innerTimeout}s cleanup=${cleanupTimeout}s worst=${worstCase}s host=${hostTimeout}s"
 
     $scoped = @(foreach ($role in 'implementer', 'test-writer', 'refactorer', 'documenter', 'compliance-checker') {
             $text = Get-Content (Join-Path $ghDir "agents/$role.agent.md") -Raw
