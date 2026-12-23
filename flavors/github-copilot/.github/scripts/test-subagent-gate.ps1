@@ -166,7 +166,7 @@ try {
             Remove-Item -LiteralPath $checkerCalls -ErrorAction SilentlyContinue
             $r = Invoke-Gate $work $checkerPayload $d $checkerReceipts
             $stubInvoked = Test-Path -LiteralPath $checkerCalls
-            $receiptFiles = if (Test-Path -LiteralPath $checkerReceipts) { @(Get-ChildItem -LiteralPath $checkerReceipts -Recurse -File -Force) } else { @() }
+            $receiptFiles = @(if (Test-Path -LiteralPath $checkerReceipts) { Get-ChildItem -LiteralPath $checkerReceipts -Recurse -File -Force })
             Add-Result "G31_${d}_${style}_compliance_checker_stop_is_left_to_its_own_registration" `
                 ($r.Out -eq '{}' -and -not $stubInvoked -and $receiptFiles.Count -eq 0) `
                 "out=$($r.Out) stubInvoked=$stubInvoked receipts=$($receiptFiles.Count)"
