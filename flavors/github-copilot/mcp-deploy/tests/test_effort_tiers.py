@@ -8,6 +8,7 @@ Blank everywhere means no line (inherit); an agent's own key always wins.
 """
 
 # copilot:generated | coordinator | 2026-11-11
+# copilot:modified | test-writer | 2026-12-23 | #617 runtime-ID model fixtures; shipped-defaults effort render test
 
 from __future__ import annotations
 
@@ -24,7 +25,7 @@ PLANNER = "---\nname: planner\nmodel: __AF_TIER_BALANCED__\n---\n\n# Planner\n"
 
 def _source(tmp_path: Path, effort_line: str = "") -> Path:
     src = tmp_path / "source.conf"
-    src.write_text("AF_MODEL_DEFAULT_BALANCED=Only One (copilot)\n" + effort_line, encoding="utf-8")
+    src.write_text("AF_MODEL_DEFAULT_BALANCED=only-one\n" + effort_line, encoding="utf-8")
     return src
 
 
@@ -39,19 +40,24 @@ def test_framework_ships_the_owner_defaults(tier: str, effort: str) -> None:
     assert deploy_core.get_af_env_value(SOURCE_ENV, f"AF_EFFORT_DEFAULT_{tier}") == effort
 
 
+@pytest.mark.parametrize(("tier", "effort"), [("PREMIUM", "high"), ("BALANCED", "medium"), ("EFFICIENT", "low")])
+def test_shipped_defaults_render_the_tier_effort_line(tmp_path: Path, tier: str, effort: str) -> None:
+    agent = f"---\nname: x\nmodel: __AF_TIER_{tier}__\n---\n"
+    out = deploy_core.resolve_tier_tokens(agent, _target(tmp_path), SOURCE_ENV)
+    assert f"\nreasoning-effort: {effort}\n---\n" in out
+
+
 def test_default_effort_follows_the_model_line(tmp_path: Path) -> None:
     src = _source(tmp_path, "AF_EFFORT_DEFAULT_BALANCED=medium\n")
     out = deploy_core.resolve_tier_tokens(PLANNER, _target(tmp_path), src)
-    assert out == "---\nname: planner\nmodel: Only One (copilot)\nreasoning-effort: medium\n---\n\n# Planner\n"
+    assert out == "---\nname: planner\nmodel: only-one\nreasoning-effort: medium\n---\n\n# Planner\n"
 
 
 def test_effort_follows_a_multi_model_array(tmp_path: Path) -> None:
     src = tmp_path / "source.conf"
-    src.write_text(
-        "AF_MODEL_DEFAULT_BALANCED=A (copilot), B (copilot)\nAF_EFFORT_DEFAULT_BALANCED=medium\n", encoding="utf-8"
-    )
+    src.write_text("AF_MODEL_DEFAULT_BALANCED=model-a, model-b\nAF_EFFORT_DEFAULT_BALANCED=medium\n", encoding="utf-8")
     out = deploy_core.resolve_tier_tokens(PLANNER, _target(tmp_path), src)
-    assert "model:\n  - A (copilot)\n  - B (copilot)\nreasoning-effort: medium\n---\n" in out
+    assert "model:\n  - model-a\n  - model-b\nreasoning-effort: medium\n---\n" in out
 
 
 def test_project_override_wins_over_the_default(tmp_path: Path) -> None:
@@ -84,7 +90,7 @@ def test_an_agents_own_effort_is_kept(tmp_path: Path) -> None:
 def test_crlf_files_keep_their_line_ending(tmp_path: Path) -> None:
     src = _source(tmp_path, "AF_EFFORT_DEFAULT_BALANCED=medium\n")
     out = deploy_core.resolve_tier_tokens(PLANNER.replace("\n", "\r\n"), _target(tmp_path), src)
-    assert "model: Only One (copilot)\r\nreasoning-effort: medium\r\n" in out
+    assert "model: only-one\r\nreasoning-effort: medium\r\n" in out
 
 
 def test_an_unknown_effort_fails_the_deploy(tmp_path: Path) -> None:
