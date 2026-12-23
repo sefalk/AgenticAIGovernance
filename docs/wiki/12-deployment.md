@@ -141,8 +141,10 @@ Agent files carry `__AF_TIER_*__` placeholders that deploy resolves into a
 prioritized model array from
 [`AF_MODEL_TIER_PREMIUM` / `_BALANCED` / `_EFFICIENT`](13-configuration.md).
 The coordinator stays **unpinned** (it inherits the user's model picker).
-Comma-separated entries become a YAML array — VS Code tries each until one is
-available, which keeps deployments resilient against model line-up changes.
+Comma-separated runtime model IDs become a YAML list in fallback order, which
+keeps deployments resilient against model line-up changes. A project override
+still in display-name form gets a HINT naming the runtime ID from the
+catalogue check; deploy never rewrites it.
 
 ## Resolving conflicts
 

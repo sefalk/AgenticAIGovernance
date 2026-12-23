@@ -352,8 +352,8 @@ See `hooks/README.md` for configuration format, script documentation, and templa
 
 ## 9. Model Prioritization
 
-Workers can specify a prioritized model list. VS Code tries each in order
-until one is available. This optimises cost and speed:
+Workers can specify a model list of runtime IDs in fallback order; the host
+skips an unresolvable entry silently. This optimises cost and speed:
 
 | Worker Type | Model Strategy | Rationale |
 |---|---|---|
@@ -363,8 +363,8 @@ until one is available. This optimises cost and speed:
 
 ```yaml
 model:
-  - Claude Sonnet 5.5 (copilot)
-  - Claude Haiku 5.5 (copilot)
+  - claude-sonnet-5.5
+  - claude-haiku-5.5
 ```
 
 If no model is specified, the user's currently selected model is used.

@@ -328,9 +328,16 @@ Agents are deployed with a **model tier**, configured once in
 
 - The **coordinator stays unpinned** — it inherits whatever you pick in the
   Copilot Chat model selector.
-- Format is `Model Name (vendor)`; comma-separated entries become a
-  **prioritized array**, and VS Code falls back down the list when a model is
-  unavailable — so a model line-up change does not break the deployment.
+- Entries are Copilot **runtime model IDs** — the catalogue `id`, e.g.
+  `claude-sonnet-5.5`. Comma-separated entries become a YAML list in
+  **fallback order**: the host skips an entry it cannot resolve, silently, and
+  uses the next — so a model line-up change does not break the deployment, and
+  deploy runs a catalogue check (#421) so the silent skip does not go unseen.
+- Overrides in the older display-name format (`Claude Sonnet 5.5 (copilot)`)
+  are still accepted; the catalogue check prints a HINT naming the runtime ID.
+  Deploy never rewrites your `af-env.conf`.
+- The coordinator may override a subagent's model per call by complexity tier
+  — see `.github/skills/tdd-orchestration/SKILL.md` § 3a.
 - Leave a tier **blank** to use the framework default: `AF_MODEL_DEFAULT_*`
   in the framework's own `af-env.conf`, the line-up's only home. Every deploy
   path reads it from the payload being deployed, so a re-deploy always brings

@@ -94,7 +94,10 @@ Each subagent carries an `__AF_TIER_*__` placeholder that
 [deploy resolves](12-deployment.md) into a prioritized model list from
 `AF_MODEL_TIER_PREMIUM` / `_BALANCED` / `_EFFICIENT`. Deep-reasoning roles
 (arbiter, code-critic) get the premium tier; mechanical roles (test-writer,
-refactorer, documenter) get the efficient tier. The coordinator stays unpinned.
+refactorer, documenter) get the efficient tier. The coordinator stays unpinned:
+the human picks the main session model in the model picker, and AF sets no
+`model:` on it. The coordinator may in turn override a subagent's model per
+call by complexity tier (`tdd-orchestration` skill § 3a).
 
 ## Delegation discipline
 
