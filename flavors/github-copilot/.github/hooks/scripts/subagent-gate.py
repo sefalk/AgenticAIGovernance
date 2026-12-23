@@ -1,7 +1,8 @@
 """Run an AF worker exit gate once per child/stop phase (#586).
 
-The native registration is shipped inactive. Frontmatter remains available
-for directly selected agents; activating both paths requires a live check.
+The workspace registration ``hooks/subagent-gate.json`` is active for the four
+worker roles. The compliance checker is owned solely by
+``hooks/compliance-checker.json`` (#605), so a checker stop returns ``{}``.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from typing import Any
 from _baseline import AGENT_ID
 from _native_adapter import _snake, translate
 
-ROLES = frozenset({"implementer", "test-writer", "refactorer", "documenter", "compliance-checker"})
+ROLES = frozenset({"implementer", "test-writer", "refactorer", "documenter"})
 # The measured 60-second budget leaves room for cleanup and one retry
 # before the host's 300-second deadline.
 GATE_TIMEOUT_SECONDS = 60
@@ -327,7 +328,7 @@ def dispatch(raw: bytes, gate_dir: Path, receipts: Path, shell: str) -> dict[str
 
 
 def main() -> int:
-    """Run the inactive native executable-hook entry point."""
+    """Run the active workspace ``subagentStop`` hook entry point."""
     parser = argparse.ArgumentParser(description=__doc__)
     # af-caller-ok: fixtures isolate receipts and exercise both real shell dialects.
     parser.add_argument("--receipt-dir", type=Path)

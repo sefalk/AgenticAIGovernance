@@ -263,7 +263,7 @@
       ".github/hooks/scripts/subagent-gate.py",
       ".github/hooks/scripts/_native_adapter.py",
       ".github/hooks/scripts/_baseline.py",
-      ".github/hooks/subagent-gate.json.template",
+      ".github/hooks/subagent-gate.json",
       ".github/hooks/scripts/implementer-stop.ps1",
       ".github/hooks/scripts/implementer-stop.sh",
       ".github/hooks/scripts/_common.ps1",

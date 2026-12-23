@@ -628,13 +628,33 @@ pass/fail gate with summary output.
 **Graceful fallback:** If pytest is not installed or `tests/` doesn't exist,
 reports "skipped" instead of failing.
 
+### `subagent-gate.json` — Copilot worker stop dispatcher
+
+**Script:** `scripts/subagent-gate.py`
+
+Active. The Copilot host did not execute task-subagent frontmatter hooks in
+the #586 measurement, so this version-1 workspace `subagentStop` registration
+routes the four worker roles — implementer, test-writer, refactorer,
+documenter — to their existing `<role>-stop` gates. Every other subagent,
+including the compliance checker and built-ins such as `explore`, gets `{}`
+and no receipt. Invalid identity, a missing gate, a gate error or a timeout
+blocks the first stop; a retry with `stopHookActive` true escalates instead
+of looping. Worker frontmatter `SubagentStop` hooks remain for the Local path.
+
+**One owner per role.** The host runs both `subagentStop` registrations for
+every subagent stop, and each returns `{}` for subagents it does not own: the
+four workers belong to `subagent-gate.json`, the compliance checker to
+`compliance-checker.json`. No stop is judged twice.
+
 ### `compliance-checker.json` — Copilot checker stop
 
 The Copilot host did not execute task-subagent frontmatter hooks in the
 #587 probe. This version-1 workspace `subagentStop` registration runs only
-the compliance checker gate. The script independently checks the agent name
-or type and returns `{}` on unrelated or conflicting identities; it does not
-rely on the host honoring `matcher`. This does not enable the #586 dispatcher.
+the compliance checker gate and is its sole native owner. The script
+independently checks the agent name or type and returns `{}` on unrelated or
+conflicting identities; it does not rely on the host honoring `matcher`.
+`subagent-gate.json` returns `{}` for the checker, so the two registrations
+never judge the same stop.
 Copilot non-blocking verdicts preserve the original result and append the
 verdict via `modifiedResponse`. The existing Local frontmatter hook accepts
 only Local payloads, so the two registrations cannot both judge one stop.

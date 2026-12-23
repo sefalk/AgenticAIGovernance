@@ -20,6 +20,7 @@ af-env.conf                                              [customizable]
 # Hooks
 hooks/
 hooks/compliance-checker.json
+hooks/subagent-gate.json
 hooks/scripts/_common.ps1
 hooks/scripts/_common.sh
 hooks/scripts/researcher-pretooluse.ps1

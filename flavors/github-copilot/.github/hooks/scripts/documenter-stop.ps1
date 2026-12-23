@@ -13,8 +13,8 @@
 # being marked COMPLETED. Any documenter call made before the workflow ends
 # terminates without these artifacts -- see Gate 0.
 #
-# Frontmatter is retained for the selected-agent path. The native workspace
-# dispatcher template is inactive until live role-policy acceptance (#586).
+# Frontmatter is retained for the Local path. In Copilot the active workspace
+# / dispatcher hooks/subagent-gate.json routes this gate (#586).
 
 $ErrorActionPreference = 'SilentlyContinue'
 
