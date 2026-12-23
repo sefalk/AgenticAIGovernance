@@ -19,7 +19,7 @@ Deploy renders tier tokens as Local display names; Copilot documents runtime IDs
 - **B. Mapping source: Option B.** The coordinator reads the rendered `model:` of a deployed reference agent per tier (PREMIUM `arbiter`, BALANCED `implementer`, EFFICIENT `documenter`) from `.github/agents/`. Evidence: tokens are rendered in `agents/` only (deploy.ps1:194 and deploy.sh:396 scan `agents` alone), so a token in a skill needs new rendering code in two paths plus parity tests, and the MCP path would behave differently (it scans every file). Option C is rejected: deploy reads payload defaults, so a project `af-env.conf` can be stale or lack the lines.
 - **C. Display-name overrides.** Keep accepting them; never rewrite project-owned config. The check emits a non-fatal hint naming the catalogue ID. Deploy output is where the hint surfaces, since every deploy path already prints the check.
 - **D. Rule 5.** Keep "design for the weakest executor" and "never branch task text on which model answers"; replace "the tier is a fallback list" with "the model is the role pin or the tier-table override (tdd-orchestration § 3a)".
-- **E. Lists.** Pass the first entry of the reference agent's `model:` (string, or first list item) as the per-call `model`. Fallback is lost, which is acceptable: an unresolved per-call model falls back silently to the agent pin (CLI precedence), so degradation is to the role pin.
+- **E. Lists.** Pass the first entry of the reference agent's `model:` (string, or first list item) as the per-call `model`. The fallback list is lost for the override. **Measured (live, Copilot CLI host):** an unknown entry inside a frontmatter `model:` list is skipped silently and the next entry is used; a valid runtime ID passed per call yields `modelSelectionSource=explicit_override`. **Not measured:** what an unresolvable per-call `model` does; the CLI docs say it falls back to the session model, not to the agent pin. Rule: pass only an ID taken from a rendered reference agent (validated by the catalogue check at deploy); if the lookup fails or yields no entry, pass no `model`, so the role pin applies.
 
 ### References
 
@@ -38,6 +38,7 @@ Deploy renders tier tokens as Local display names; Copilot documents runtime IDs
   - MEDIUM: a per-call override leaves the agent's tier `reasoning-effort` unchanged (a BALANCED agent lifted to PREMIUM keeps `medium`); document, do not change.
   - MEDIUM: display-name entries are not verified to resolve under Copilot; the hint says so.
   - MEDIUM: the `task` tool's `model` parameter exists in the Copilot CLI; the VS Code subagent tool may lack it, so the docs state Local/VS Code degrades to the role pin.
+  - MEDIUM: per-call fallback for an unknown ID is not measured; docs say session model. Mitigation is the deploy-time catalogue check plus the pass-nothing-on-lookup-failure rule, not a fallback.
   - LOW: the ID heuristic can drift from the catalogue; the check, not the heuristic, is authoritative.
   - No HIGH risk. Needs a human decision on the tier rule (A).
 - **Rollback plan:** revert the branch; defaults return to display names, which still resolve. Projects holding display-name overrides are unaffected either way.
@@ -67,8 +68,9 @@ Deploy renders tier tokens as Local display names; Copilot documents runtime IDs
 - **Layer:** Adapter (config)
 - **Acceptance criteria:**
   - Subtask 1 default and deploy-path tests pass.
-  - Deploying the payload to a temp project via deploy_core renders `model:` lists of IDs and the `reasoning-effort` lines are byte-identical to before.
-  - ps1/sh/MCP parity tests (`test_cross_tool_parity`, `test_eol_parity`) stay green.
+  - Deploying the payload to a temp project via deploy_core renders `model:` lists of IDs.
+  - For each tier the rendered `reasoning-effort:` line equals the `AF_EFFORT_DEFAULT_*` value (asserted in `test_effort_tiers.py` with ID-form model defaults, alongside `test_framework_ships_the_owner_defaults`).
+  - ps1/sh/MCP outputs stay identical (`test_cross_tool_parity.py`: `test_ps1_deploy_then_mcp_dryrun_is_clean`, `test_mcp_apply_then_ps1_dryrun_is_clean`, `test_ps1_effort_override_matches_mcp`, `test_sh_deploy_then_mcp_dryrun_is_clean`); `test_eol_parity.py` stays green.
 - **Exit criterion:** the tier-default and parity suites are green.
 - **Tests needed:** covered by subtask 1.
 - **Dependencies:** 1
@@ -90,7 +92,7 @@ Deploy renders tier tokens as Local display names; Copilot documents runtime IDs
 
 #### 4. Coordinator override rule and tier table
 
-- **Action:** Add `§ 3a Per-call model override` to tdd-orchestration: role/tier table, adjustment rule (answer A, flagged OWNER DECISION until approved), reference-agent lookup (B), first-entry rule (E), "no override when the lookup fails or the tier is unadjusted", note that the override reaches only Copilot-CLI-style `task` calls, and a pointer in § 3. Edit Cardinal Rule 5 (D) and one line in Subagent Context Injection pointing at § 3a.
+- **Action:** Add `§ 3a Per-call model override` to tdd-orchestration: role/tier table, adjustment rule (answer A, flagged OWNER DECISION until approved), reference-agent lookup (B), first-entry rule (E), "pass only an ID taken from a rendered reference agent; if the lookup fails or yields no entry, or the tier is unadjusted, pass no `model` so the role pin applies" (per-call fallback for an unknown ID is unmeasured), note that the override reaches only Copilot-CLI-style `task` calls, and a pointer in § 3. Edit Cardinal Rule 5 (D) and one line in Subagent Context Injection pointing at § 3a.
 - **Files:** `.github/skills/tdd-orchestration/SKILL.md`, `.github/agents/coordinator.agent.md`
 - **Layer:** Orchestrator
 - **Acceptance criteria:**
@@ -157,3 +159,4 @@ Deploy renders tier tokens as Local display names; Copilot documents runtime IDs
 | Date | Agent | Change |
 |---|---|---|
 | 2026-12-23 | planner | Initial plan created |
+| 2026-12-23 | planner | Revise plan: separate measured from unmeasured per-call model fallback (answer E, subtask 4, new MEDIUM risk); replace subtask 2 "byte-identical" criterion with named test assertions |
